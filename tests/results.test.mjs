@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeStore } from "./fake-store.mjs";
-import { makeResults, matchFolder } from "../src/results.js";
+import { makeResults, matchFolder, okDropboxUrl } from "../src/results.js";
 
 function setup(answer) {
   const s = fakeStore();
@@ -148,4 +148,37 @@ test("画像だけのポスト（文が住所だけ）は AI に回さず、ス�
   const r = await res.addLink(env, { url: "https://x.com/antoshia2n/status/2097619575886254393", source: "panel" }, "a");
   assert.equal(r.item.ai, "unsure"); assert.match(r.item.ai_note, /スクショ/); assert.equal(r.item.whose, "me");
   assert.equal(calls.length, 0, "AI には回していない");
+});
+
+// 2026-12-01（スライド制作 便②）：Dropbox のスクショを AI（MCP）から画像で入れる
+test("Dropbox の画像：1 回きりの住所だけ読み、同じ AI が仕分ける・同じ中身は 2 回入れない・入れた口は mcp", async () => {
+  const { res, env, s, calls } = setup(JSON.stringify({ whose: "me", folder: "売上・成約", title: "note 売上 27,540 円", confident: true }));
+  const seen = [];
+  const fetcher = async (u) => { seen.push(u); return new Response(new Uint8Array([137, 80, 78, 71, 9, 9, 9])); };
+  const url = "https://uc9f.dl.dropboxusercontent.com/cd/0/get/abc/file";
+  const r = await res.addImage(env, { url, name: "スクリーンショット 2026-12-01 9.56.50.png" }, "ai", fetcher);
+  assert.equal(r.ok, true);
+  assert.equal(r.item.folder, "売上・成約"); assert.equal(r.item.whose, "me"); assert.equal(r.item.ai, "done");
+  assert.equal(s.t.b_results[0].source, "mcp");
+  assert.match(s.t.b_results[0].r2_key, /^results\/dbx-[0-9a-f]{24}\.png$/);
+  assert.equal(s.t.b_results[0].publish, "unknown", "載せてよい範囲は AI が決めない");
+  assert.ok(calls[0].messages[1].content.some((c) => c.type === "image_url"), "画像を AI に見せている");
+  const again = await res.addImage(env, { url, name: "別の名前.png" }, "ai", fetcher);
+  assert.equal(again.error, "already"); assert.equal(again.id, s.t.b_results[0].id);
+  assert.equal(s.t.b_results.length, 1);
+});
+
+test("Dropbox の画像：よその住所は読みに行かない・種類が違えば読まない・読めなければ止まる", async () => {
+  const { res, env, s } = setup("{}");
+  let called = 0;
+  const fetcher = async () => { called++; return new Response("", { status: 410 }); };
+  assert.equal((await res.addImage(env, { url: "https://evil.com/x.png", name: "a.png" }, "ai", fetcher)).error, "bad_url");
+  assert.equal((await res.addImage(env, { url: "https://dl.dropboxusercontent.com.evil.com/x", name: "a.png" }, "ai", fetcher)).error, "bad_url");
+  assert.equal((await res.addImage(env, { url: "https://uc1.dl.dropboxusercontent.com/x", name: "a.exe" }, "ai", fetcher)).error, "bad_type");
+  assert.equal(called, 0, "ここまでは読みに行っていない");
+  const r = await res.addImage(env, { url: "https://uc1.dl.dropboxusercontent.com/x", name: "a.png" }, "ai", fetcher);
+  assert.equal(r.error, "fetch_failed"); assert.equal(r.status, 410);
+  assert.equal((s.t.b_results || []).length, 0);
+  assert.equal(okDropboxUrl("http://uc1.dl.dropboxusercontent.com/x"), false);
+  assert.equal(okDropboxUrl("https://dl.dropboxusercontent.com/x"), true);
 });
