@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeStore } from "./fake-store.mjs";
-import { makeResults, matchFolder, okDropboxUrl } from "../src/results.js";
+import { makeResults, matchFolder, okDropboxUrl, toClaudeContent, CLAUDE_MODEL } from "../src/results.js";
 
 function setup(answer) {
   const s = fakeStore();
@@ -181,4 +181,54 @@ test("Dropbox の画像：よその住所は読みに行かない・種類が違
   assert.equal((s.t.b_results || []).length, 0);
   assert.equal(okDropboxUrl("http://uc1.dl.dropboxusercontent.com/x"), false);
   assert.equal(okDropboxUrl("https://dl.dropboxusercontent.com/x"), true);
+});
+
+// 2026-12-01（Naoki OK 19:00）：鍵 ANTHROPIC_API_KEY があれば仕分けは Claude Haiku。受け箱を AI から仕分け直せる
+function setupClaude(answer) {
+  const s = fakeStore();
+  const r2 = new Map();
+  const IMAGES = { put: async (k, b) => { r2.set(k, new Uint8Array(b)); }, get: async (k) => (r2.has(k) ? { body: r2.get(k), arrayBuffer: async () => r2.get(k).buffer } : null) };
+  const sent = [];
+  const fetch = async (url, init) => { sent.push({ url, body: JSON.parse(init.body), headers: init.headers }); return new Response(JSON.stringify({ content: [{ type: "text", text: typeof answer === "function" ? answer(sent.length) : answer }] })); };
+  const llama = { run: async () => { throw new Error("Workers AI は呼ばない"); } };
+  const res = makeResults({ db: s.db, logInbound: async () => {}, fetch });
+  return { s, res, env: { IMAGES, AI: llama, ANTHROPIC_API_KEY: "k" }, sent };
+}
+
+test("鍵があれば Claude Haiku で仕分ける（画像を base64 で先に渡す・Workers AI は呼ばない）", async () => {
+  const { res, env, sent } = setupClaude(JSON.stringify({ is_result: true, whose: "me", folder: "売上・成約", title: "note 売上 27,540 円", confident: true }));
+  const r = await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  assert.equal(r.item.folder, "売上・成約"); assert.equal(r.item.ai, "done");
+  assert.equal(sent[0].url, "https://api.anthropic.com/v1/messages");
+  assert.equal(sent[0].body.model, CLAUDE_MODEL);
+  assert.equal(sent[0].headers["x-api-key"], "k");
+  const c = sent[0].body.messages[0].content;
+  assert.equal(c[0].type, "image"); assert.equal(c[0].source.type, "base64"); assert.equal(c[0].source.media_type, "image/png");
+  assert.equal(c[1].type, "text");
+  assert.match(sent[0].body.system, /実績の棚の仕分け係/);
+});
+
+test("Claude が失敗したら AI が読めなかった（受け箱）・鍵が無ければ今までどおり Workers AI", async () => {
+  const s = fakeStore();
+  const res = makeResults({ db: s.db, logInbound: async () => {}, fetch: async () => new Response("no", { status: 400 }) });
+  const IMAGES = { put: async () => {}, get: async () => null };
+  const r = await res.upload({ IMAGES, ANTHROPIC_API_KEY: "k" }, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  assert.equal(r.item.ai, "failed"); assert.equal(r.item.folder, "");
+  const { res: res2, env, calls } = setup(JSON.stringify({ whose: "person", folder: "収益化", title: "初収益", confident: true }));
+  await res2.upload(env, { name: "b.png", size: "7", type: "image/png", body: png() }, "a");
+  assert.equal(calls.length, 1, "鍵が無いので Workers AI を呼んだ");
+  assert.deepEqual(toClaudeContent([{ type: "text", text: "t" }, { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }]).map((x) => x.type), ["image", "text"]);
+});
+
+test("受け箱の仕分け直し：古い順に 10 件まで・フォルダが決まった数を返す・フォルダのある行には触らない", async () => {
+  let n = 0;
+  const { res, env, s } = setupClaude(() => (++n <= 2 ? JSON.stringify({ is_result: false }) : JSON.stringify({ is_result: true, whose: "person", folder: "収益化", title: "初案件", confident: true })));
+  await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  await res.upload(env, { name: "b.png", size: "7", type: "image/png", body: png() }, "a");
+  await res.upload(env, { name: "c.png", size: "7", type: "image/png", body: png(), whose: "me", folder: "売上・成約" }, "a");
+  assert.equal(s.t.b_results.filter((r) => !r.folder).length, 2, "2 件が受け箱");
+  const r = await res.resortInbox(env, { limit: 50 }, "ai");
+  assert.equal(r.ok, true); assert.equal(r.tried, 2); assert.equal(r.sorted, 2);
+  assert.ok(r.items.every((x) => x.folder === "収益化"));
+  assert.equal(s.t.b_results.find((x) => x.title === "c" || x.folder === "売上・成約").folder, "売上・成約");
 });
