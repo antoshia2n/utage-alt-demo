@@ -22,6 +22,13 @@ const LINK_RE = /^https:[/][/][^\s]{4,490}$/;
 const X_RE = /^https:[/][/](?:www[.])?(?:x|twitter)[.]com[/]([A-Za-z0-9_]{1,30})[/]status[/](\d{5,25})/;
 const SELF_X = ["antoshia2n"]; // シアニンの X のアカウント（このアカウントのポストは「自分の実績」）
 
+/** Dropbox の 1 回きりの住所（dl.dropboxusercontent.com・https）だけ受ける。よその住所は読みに行かない */
+export function okDropboxUrl(u) {
+  try { const x = new URL(String(u || "")); return x.protocol === "https:" && /(^|\.)dl\.dropboxusercontent\.com$/.test(x.hostname); } catch (_) { return false; }
+}
+async function sha(buf) {
+  return [...new Uint8Array(await crypto.subtle.digest("SHA-256", buf))].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
 export const extOf = (name) => { const m = String(name || "").toLowerCase().match(/[.]([a-z0-9]{2,5})$/); return m ? m[1] : ""; };
 const clean = (s, n) => String(s ?? "").replace(/[\u0000-\u0008\u000b-\u001f]/g, "").trim().slice(0, n);
 const cleanFolder = (s) => clean(String(s ?? "").replace(/[\n\r/:]/g, " "), 60);
@@ -158,7 +165,7 @@ export function makeResults(h) {
   async function patch(env, id, p) { const r = await db(env, "PATCH", `${T}?id=eq.${id}`, p, "return=representation"); return r[0] || null; }
 
   // 画面から 1 つ上げる（20MB まで）。上げたらその場で AI が仕分ける
-  async function upload(env, { name, size, type, body, whose, folder, source }, actor) {
+  async function upload(env, { name, size, type, body, whose, folder, source, key: fixedKey }, actor) {
     if (!env.IMAGES) return { ok: false, error: "no_store" };
     const ext = extOf(name);
     const ct = EXT_TYPE[ext] || "";
@@ -169,10 +176,10 @@ export function makeResults(h) {
     if (!buf.byteLength) return { ok: false, error: "empty" };
     if (buf.byteLength > MAX_UPLOAD) return { ok: false, error: "too_big" };
     const id = crypto.randomUUID();
-    const key = `results/${id}.${ext}`;
+    const key = fixedKey || `results/${id}.${ext}`;
     await env.IMAGES.put(key, buf, { httpMetadata: { contentType: ct } });
     const w = WHOSE.includes(whose) ? whose : "person";
-    const row = (await db(env, "POST", T, [{ id, whose: w, folder: cleanFolder(folder || ""), title: clean(String(name).replace(/[.][a-z0-9]{2,5}$/i, ""), 200), r2_key: key, content_type: ct, size: buf.byteLength, source: source === "drive" ? "drive" : source === "panel" ? "panel" : "upload", ...BASE, ...stamp(actor) }], "return=representation"))[0];
+    const row = (await db(env, "POST", T, [{ id, whose: w, folder: cleanFolder(folder || ""), title: clean(String(name).replace(/[.][a-z0-9]{2,5}$/i, ""), 200), r2_key: key, content_type: ct, size: buf.byteLength, source: ["drive", "panel", "mcp"].includes(source) ? source : "upload", ...BASE, ...stamp(actor) }], "return=representation"))[0];
     const s = await sortOne(env, row, { buf, type: ct });
     const keepFolder = row.folder ? { folder: row.folder, whose: row.whose } : {}; // フォルダを開いて上げたときは、そのフォルダのまま
     const done = await patch(env, id, { ...s, ...keepFolder, ...stamp(actor) });
@@ -308,5 +315,23 @@ export function makeResults(h) {
     return { ok: true, taken: done.length, failed, skipped: got.skipped || [] };
   }
 
-  return { list, get, upload, addLink, save, resort, file, folderEdit, readFolders, driveStatus, drainDrive, find, one };
+  // ---------- 2026-12-01（スライド制作 便②・Naoki OK 18:50）：Dropbox のスクショを AI（MCP）から実績の棚へ入れる ----------
+  // 住所は Dropbox の道具 download_link が出す 1 回きりの住所だけ受ける。読んだら上と同じ upload に渡し、同じ AI が仕分ける。
+  // 同じ画像は 2 回入れない：中身の指紋で置き場の名前（results/dbx-<指紋>.<拡張子>）を決め、もうあれば already とその id を返す
+  async function addImage(env, { url, name, whose, folder }, actor, fetcher = fetch) {
+    if (!okDropboxUrl(url)) return { ok: false, error: "bad_url" };
+    const nm = clean(String(name || "").split("/").pop(), 200);
+    const ext = extOf(nm);
+    if (!EXT_TYPE[ext]) return { ok: false, error: "bad_type" };
+    const r = await fetcher(url);
+    if (!r.ok) return { ok: false, error: "fetch_failed", status: r.status };
+    const buf = await r.arrayBuffer();
+    if (!buf.byteLength) return { ok: false, error: "empty" };
+    const key = `results/dbx-${(await sha(buf)).slice(0, 24)}.${ext}`;
+    const dup = await db(env, "GET", `${T}?select=id&r2_key=eq.${encodeURIComponent(key)}&limit=1`);
+    if (dup[0]) return { ok: false, error: "already", id: dup[0].id };
+    return await upload(env, { name: nm, size: String(buf.byteLength), body: buf, whose, folder, source: "mcp", key }, actor);
+  }
+
+  return { list, get, upload, addLink, addImage, save, resort, file, folderEdit, readFolders, driveStatus, drainDrive, find, one };
 }
