@@ -44,6 +44,17 @@ function coursePaths(t) {
   }).sort((a, b) => a.sort[0] - b.sort[0] || a.sort[1] - b.sort[1]).map(({ sort, ...x }) => x);
 }
 
+/** 文字起こしの行（{ t 秒, w 話者, x 本文 }）を文字にする。times で [m:ss] を頭に付ける。話者が変わったところだけ話者を書く */
+export function transcriptToText(lines, { times = true } = {}) {
+  const at = (t) => { const s = Math.max(0, Math.floor(Number(t) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60; return (h ? `${h}:${String(m).padStart(2, "0")}` : String(m)) + ":" + String(ss).padStart(2, "0"); };
+  let who = "";
+  return (lines || []).filter((l) => l && typeof l.x === "string" && l.x.trim()).map((l) => {
+    const w = l.w && l.w !== who ? `${l.w}：` : "";
+    if (l.w) who = l.w;
+    return `${times ? `[${at(l.t)}] ` : ""}${w}${l.x.trim()}`;
+  }).join("\n\n");
+}
+
 export const recordings = {
   list: (env) => safe(() => zoom(env).shelf()),
 
@@ -111,6 +122,24 @@ export const recordings = {
       if (!w) return { ok: false, error: "words_required" };
       const r = await zoom(env).search({ transcript_words: w, limit: 50 });
       return { ok: true, ids: (r.rows || []).map((x) => x.rec_id), hits: Object.fromEntries((r.rows || []).filter((x) => x.transcript_hit).map((x) => [x.rec_id, x.transcript_hit])), note: r.note || null };
+    }),
+
+  /**
+   * 2026-12-01（Naoki「録画した素材の文字起こしだけ欲しい」）：録画 1 本の文字起こし。正本は zoom-to-youtube（第57版の transcript）。
+   * cues＝そのまま（話者は シアニン／参加者 n に伏せてある）・clean＝整えた版の段落（無ければ空）
+   */
+  transcript: (env, id) => safe(() => zoom(env).transcript(String(id || ""))),
+
+  /** AI 向け：文字起こしを文字にして返す（長いものは offset から 30000 文字ずつ） */
+  transcriptText: (env, args = {}) =>
+    safe(async () => {
+      const r = await zoom(env).transcript(String(args.id || ""));
+      if (!r.ok) return r;
+      const mode = args.mode === "raw" || !(r.clean || []).length ? "raw" : "clean";
+      const text = transcriptToText(mode === "clean" ? r.clean : r.cues, { times: args.times !== false });
+      const offset = Math.max(0, Number(args.offset) || 0), size = 30000;
+      const part = text.slice(offset, offset + size);
+      return { ok: true, id: r.id, title: r.title, date: r.date, mode, has_clean: !!(r.clean || []).length, chars: text.length, offset, text: part, ...(offset + size < text.length ? { next_offset: offset + size } : {}), ...(text ? {} : { note: "この録画には文字起こしがありません（2024 年以前の一部・手で上げたものなど）" }) };
     }),
 
   issue: (env, id) => safe(() => zoom(env).share_issue(String(id || ""))),
