@@ -1863,6 +1863,8 @@ async function handleApi(request, env, url) {
     if (path === "/api/admin/recordings/thumb" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await recordings.thumbSet(env, b.id, b); return json(r, r.ok ? 200 : 400); }
     if (path === "/api/admin/recordings/week" && method === "GET") { const r = await recordings.weekly(env, url.searchParams.get("days")); return json(r, r.ok ? 200 : 502); }
     if (path === "/api/admin/recordings/week-mail" && method === "POST") { const r = await recordings.weeklyMail(env, connect.notifyAdmins, { force: true }); return json(r, r.ok ? 200 : 502); }
+    // 2026-12-01：録画 1 本の文字起こし（詳細の「文字起こし」タブ）
+    if (path === "/api/admin/recordings/transcript" && method === "GET") { const r = await recordings.transcript(env, url.searchParams.get("id")); return json(r, r.ok ? 200 : 400); }
     if (path === "/api/admin/recordings/search" && method === "GET") { const r = await recordings.search(env, url.searchParams.get("q")); return json(r, r.ok ? 200 : 400); }
     if (path === "/api/admin/recordings/link" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await recordings.issue(env, b.id); return json(r, r.ok ? 200 : 400); }
     if (path === "/api/admin/recordings/share" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await recordings.setLink(env, b.id, b); return json(r, r.ok ? 200 : 400); }
@@ -3575,6 +3577,7 @@ const TOOLS = [
   { name: "site_genres", screen: "site", say: "会員サイトのジャンルの仕分け前を見る", description: "会員サイトで、セミナーアーカイブにしか入っていない（どのジャンル＝「○○力」のプログラムにも入っていない）コンテンツの一覧と、AI のジャンルの案（suggest：program_id・title・why）を返す。genres は選べるジャンル。読むだけ。", inputSchema: { type: "object", properties: {} } },
   { name: "suggest_site_genres", screen: "site", say: "会員サイトのジャンルの案を AI に出させる", description: "仕分け前で案の無いコンテンツに、Workers AI がジャンルの案を付ける（1 回に limit 本・既定 8・最大 20）。案は手元に置くだけで、生徒の画面は変わらない。", inputSchema: { type: "object", properties: { limit: { type: "number" } } } },
   { name: "approve_site_genres", screen: "site", say: "会員サイトのジャンルの仕分けを承認する", description: "items=[{id: コンテンツ, program_id: ジャンル}] を、そのジャンルの最初のコースへ入れる（並びは収録日 YYYYMMDD＝生徒の画面では「関連するセミナー」）。セミナーアーカイブからは外さない。生徒の教材が変わる。", inputSchema: { type: "object", properties: { items: { type: "array", items: { type: "object", properties: { id: { type: "string" }, program_id: { type: "string" } }, required: ["id", "program_id"] } } }, required: ["items"] } },
+  { name: "recording_transcript", screen: "recordings", say: "録画の文字起こしを読む", description: "録画 1 本の文字起こしを文字で返す（読むだけ）。id は list_recordings の id。mode：clean＝整えた版（既定・無ければ raw に戻る）／raw＝そのまま。times：false で [m:ss] の時刻を外す。話者は シアニン／参加者 n に伏せてある。長いものは 30000 文字ずつで、続きは next_offset を offset に渡す。文字起こしの無い録画（2024 年以前の一部・手で上げたもの）は text が空で note が付く。", inputSchema: { type: "object", properties: { id: { type: "string" }, mode: { type: "string", enum: ["clean", "raw"] }, times: { type: "boolean" }, offset: { type: "number" } }, required: ["id"] } },
   { name: "recording_week_check", screen: "recordings", say: "録画の今週の確認を見る", description: "直近 days 日（既定 7・最大 31）に録った録画ごとに、R2（原本）・ドライブ（写し）・YouTube（スイッチがオンの録画だけ）にそろったかを返す。読むだけ。state：ok そろった／wait 録って 1 日以内で運んでいる途中／missing 欠け（missing に足りない置き場、error に理由）。zoom_trashed は Zoom のゴミ箱へ移したか（30 日は戻せる）。毎週日曜 20 時台に同じ中身が Naoki へメールで届く。", inputSchema: { type: "object", properties: { days: { type: "number" } } } },
   { name: "run_recording_route", screen: "recordings", say: "会員サイトに入れる録画を今すぐ通す", description: "「会員サイトに入れる」がオンでまだ入っていない録画を、今すぐ会員サイトに下書きで入れ、Naoki にメールで知らせる（1 時間ごとの処理と同じ）。返す数：put 入れた・already すでに入っていた・waiting_youtube YouTube に上がるのを待っている・no_course 入れ先のコースが決まっていない・failed。", inputSchema: { type: "object", properties: {} } },
   { name: "get_site", screen: "site", say: "会員サイトの中身を見る", description: "会員サイト（サイト › カリキュラム › プログラム › コース › コンテンツ）を読む。what：tree（全体の木）／content（id のコンテンツ 1 つ）／home（ホームの並び）／students（生徒と見られる範囲）。", inputSchema: { type: "object", properties: { what: { type: "string", enum: ["tree", "content", "home", "students"] }, id: { type: "string" } }, required: ["what"] } },
@@ -3794,6 +3797,7 @@ async function runTool(env, name, args, ctx) {
   if (name === "suggest_site_genres") return await genres.suggest(env, args.limit);
   if (name === "approve_site_genres") return await genres.approve(env, args.items);
   if (name === "recording_week_check") return await recordings.weekly(env, args.days);
+  if (name === "recording_transcript") return await recordings.transcriptText(env, args);
   if (name === "run_recording_route") {
     // 棚を読むのに 20 秒近くかかることがあり、AI の窓口（20 秒で打ち切る）を超えるため、裏で進めて結果はメールで知らせる（2026-11-12）
     if (ctx && ctx.waitUntil) {

@@ -69,14 +69,21 @@ export function mountRecordings(host, { getToken }) {
   const allLabels = () => { const m = new Map(); D.rows.forEach((r) => (r.labels || []).forEach((l) => m.set(l, (m.get(l) || 0) + 1))); return [...m].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], "ja")); };
   const labDatalist = (id) => `<datalist id="${id}">${allLabels().map(([l]) => `<option value="${esc(l)}">`).join("")}</datalist>`;
 
+  // 2026-12-01（Naoki「素材の棚の読み込みが遅い」）：一覧が届いたらすぐ描く。会員サイト・出し先の決まり・今週の確認は、届いたら描き直す
+  //  （前は 4 つ全部がそろうまで何も出さなかった。今週の確認だけで約 11 秒かかっていた）
   async function load() {
-    const [r, m, rc, wk] = await Promise.all([call(""), call("/member"), call("/route-config"), call("/week")]);
-    if (m && m.ok) placed = m.placed || [];
-    W = wk && wk.ok ? wk : { error: wk };
-    if (rc && rc.ok) RC = rc;
+    const pm = call("/member"), prc = call("/route-config"), pw = call("/week");
+    const rest = Promise.all([pm, prc, pw]).then(([m, rc, wk]) => {
+      if (m && m.ok) placed = m.placed || [];
+      W = wk && wk.ok ? wk : { error: wk };
+      if (rc && rc.ok) RC = rc;
+      if (D) render();
+    });
+    const r = await call("");
     if (!r.ok) { $("#main").innerHTML = `<div class="err">録画の一覧を読めませんでした：${esc(errText(r))}</div>`; return; }
     D = r;
     render();
+    await rest;
   }
 
   function undo(text, fn) {
@@ -210,7 +217,8 @@ export function mountRecordings(host, { getToken }) {
   // ---------- 毎週の確認（2026-11-15 Naoki OK 10:23） ----------
   function weekView() {
     const head = `<h1>今週の確認</h1><p class="lead">直近 7 日に録った録画が、R2（原本）とドライブ（写し）、YouTube のスイッチがオンなら YouTube にもそろったかを見ます。毎週日曜の 20 時にメールでも届きます。ここでは何も消しません。</p>`;
-    if (!W || W.error) return head + `<div class="err">確認を読めませんでした：${esc(errText(W?.error || {}))}</div>`;
+    if (!W) return head + '<p class="lead">読み込んでいます…</p>';
+    if (W.error) return head + `<div class="err">確認を読めませんでした：${esc(errText(W.error || {}))}</div>`;
     const md = (s) => { const [, m, d] = String(s).split("-").map(Number); return m && d ? `${m}/${d}` : s; };
     const c = W.counts;
     const sum = !W.total ? `${md(W.since)}〜${md(W.until)} に録った録画はありません。`
@@ -277,51 +285,144 @@ export function mountRecordings(host, { getToken }) {
   function closeRoute() { $("#mslot").innerHTML = ""; rtFrom?.focus?.(); rtFrom = null; }
 
   // ---------- 詳細 ----------
-  function drawer() {
-    const r = D && D.rows.find((x) => x.id === sel);
-    if (!r) { $("#drawer").hidden = true; $("#scrim").hidden = true; return; }
+  // 2026-12-01（Naoki「各素材のポップアップ右メニューがごちゃついてる」→ 作る前の 1 枚とデモに OK 09:53）：
+  //  上にいつものボタン 3 つ（リンク・見る画面・文字起こしをコピー）、下はタブ 4 つ（概要・文字起こし・公開と共有・編集）。機能は消さずに並べ替えただけ
+  const DTABS = [["home", "概要"], ["tx", "文字起こし"], ["share", "公開と共有"], ["edit", "編集"]];
+  function statusSec(r) {
+    const s = r.share, ps = placedOf(r.id), pend = pending(r);
+    return `<div class="sec"><h3>いまの状態</h3><dl class="meta">
+      <dt>共有リンク</dt><dd>${s ? `${stLabel(s)}<span class="why">　開かれた ${s.views} 回</span>` : r.issues.includes(ISSUE_ORDER[2]) ? '<span class="why">出せません（音声だけなど）</span>' : stLabel(null)}</dd>
+      <dt>YouTube</dt><dd>${r.youtube ? "あり（限定公開）" : "なし"}</dd>
+      <dt>会員サイト</dt><dd>${ps.length ? ps.map((p) => `${esc(p.path.split(" › ").pop())}：${p.status === "published" ? "公開中" : "下書き"}`).join("<br>") : "まだ入っていません"}</dd>
+      ${pend ? `<dt>予定</dt><dd>${esc(pend)}</dd>` : ""}
+      ${r.issues.length ? `<dt>点検</dt><dd>${r.issues.map(esc).join("・")}</dd>` : ""}
+    </dl><button type="button" class="mini-link" data-dtab="share">公開と共有を開く →</button></div>`;
+  }
+  function homeTab(r) {
+    return `<div class="sec"><div class="dthumb">${thumbA({ big: r.thumb?.big || "", sub: r.thumb?.sub || "", kai: r.kai, date: r.date })}</div>
+        <p class="hint">${!r.thumb ? "サムネの言葉はまだありません。5 分ほどで AI が文字起こしから作ります。" : r.thumb.by === "ai" ? "AI が文字起こしから作った言葉です。" : r.thumb.by === "hand" ? "手で編集した言葉です。" : "名前から作った言葉です。"}言葉は「編集」タブで変えられます。会員サイトの教材のカードにも、この絵が出ます。</p></div>
+      ${statusSec(r)}
+      <div class="sec"><h3>ラベル</h3>
+        <div class="chips">${(r.labels || []).map((l) => `<span class="chip lab-chip">${esc(l)}<button type="button" data-rmlab="${esc(l)}" aria-label="ラベル「${esc(l)}」を削除">✕</button></span>`).join("") || '<span class="why">まだありません</span>'}</div>
+        <div class="row2"><input id="d-lab" list="lab-d" placeholder="ラベルを入れて Enter" aria-label="ラベルを追加" class="lab-in">${labDatalist("lab-d")}<button class="btn" type="button" id="d-lab-add">追加</button></div>
+        <p class="hint">全角半角・空白・大文字小文字だけ違うものは、同じラベルにまとめます。</p>
+      </div>`;
+  }
+  function shareTab(r) {
     const s = r.share;
-    $("#drawer").innerHTML = `<div class="dh"><h2 id="d-title">${esc(r.title)}</h2><button class="x" type="button" id="d-close" aria-label="閉じる">✕</button></div>
-    <div class="db">
-      <div class="sec"><h3>サムネ</h3>
-        <div style="position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden;border:1px solid var(--line)">${thumbA({ big: r.thumb?.big || "", sub: r.thumb?.sub || "", kai: r.kai, date: r.date })}</div>
-        <p class="hint">${!r.thumb ? "言葉はまだありません。5 分ほどで AI が文字起こしから作ります。" : r.thumb.by === "ai" ? "AI が文字起こしから作った言葉です。" : r.thumb.by === "hand" ? "手で編集した言葉です（自動では変わりません）。" : "文字起こしが無いので、名前から作った言葉です。"}会員サイトの教材のカードにも、この絵が出ます。</p>
-        <div class="f"><label for="d-tbig">大きな一言（16 文字まで）</label><input id="d-tbig" maxlength="16" value="${esc(r.thumb?.big || "")}"></div>
-        <div class="f"><label for="d-tsub">補足（24 文字まで）</label><input id="d-tsub" maxlength="24" value="${esc(r.thumb?.sub || "")}"></div>
-        <div class="row2"><button class="btn" type="button" id="d-tsave">サムネを保存</button><span class="why">大きな一言を空にして保存すると、AI が作り直します</span></div>
-      </div>
-      ${routeSec(r)}
-      <div class="sec"><h3>共有リンク</h3>
+    return `<div class="sec"><h3>共有リンク</h3>
       ${s ? `<div class="link"><code>${esc(s.link)}</code><button class="btn sm" type="button" data-copy="${esc(r.id)}">コピー</button></div>
         <div class="row2" style="margin-top:10px">${stLabel(s)}<span class="why">開かれた数 ${s.views}${s.last_viewed_at ? `・最後に開かれた ${esc(s.last_viewed_at.slice(0, 10))}` : ""}</span></div>
         <div class="f" style="margin-top:12px"><label class="tog"><input type="checkbox" id="d-stop" ${s.state === "stop" ? "checked" : ""}> 共有を止める</label></div>
-        <div class="f"><label for="d-exp">共有の期限（この日の終わりまで・空で期限なし）</label><input type="date" id="d-exp" value="${esc(s.expires || "")}"></div>
-        <a class="btn" href="${esc(s.link)}" target="_blank" rel="noopener">見る画面を別タブで開く ↗</a>`
+        <div class="f"><label for="d-exp">共有の期限（この日の終わりまで・空で期限なし）</label><input type="date" id="d-exp" value="${esc(s.expires || "")}"></div>`
       : r.issues.includes(ISSUE_ORDER[2]) ? `<div class="issue"><p>画面つきの動画が無いので、リンクを出せません（音声だけなど）。</p></div>`
       : `<div class="issue"><p>まだリンクはありません。発行すると、リンクを知っている人は誰でも見られます（検索には出ません）。</p><button class="btn pri" type="button" data-issue="${esc(r.id)}">リンクを発行してコピー</button></div>`}
       </div>
+      ${routeSec(r)}
       <div class="sec"><h3>会員サイト</h3>
         ${placedOf(r.id).map((p) => `<div class="site-in"><span>${esc(p.path)} › ${esc(p.title)}</span><span class="st ${p.status === "published" ? "on" : ""}">${p.status === "published" ? "● 公開中" : "下書き"}</span>${p.status === "published" ? "" : `<button class="btn sm pri" type="button" data-pub="${esc(p.content_id)}" aria-label="「${esc(p.title)}」を公開する">公開する</button>`}</div>`).join("") || '<p class="why" style="margin:0 0 8px">まだどのコースにも入っていません。</p>'}
         ${r.issues.includes(ISSUE_ORDER[2]) ? "" : `<button class="btn ${placedOf(r.id).length ? "" : "pri"}" type="button" id="d-site">${placedOf(r.id).length ? "別のコースにも入れる" : "会員サイトに入れる"}</button>`}
         <p class="hint">会員サイトでは、会員のログインと権利を確かめてから流します。共有リンクとは別で、外へ持ち出せるリンクは作りません。</p>
-      </div>
-      <div class="sec"><h3>録画</h3><dl class="meta"><dt>収録日</dt><dd>${esc(r.date)}</dd>${r.minutes != null ? `<dt>長さ</dt><dd>${hm(r.minutes)}</dd>` : ""}<dt>大きさ</dt><dd>${r.size_gb != null ? r.size_gb.toFixed(2) + " GB" : "―"}</dd><dt>YouTube</dt><dd>${r.youtube ? "あり（限定公開）" : "なし"}</dd><dt>名前の正本</dt><dd>${r.managed ? "管理シートの E 列（この画面で変えるとシートにも入る）" : "この画面"}</dd>${r.issues.length ? `<dt>点検</dt><dd>${r.issues.map(esc).join("・")}</dd>` : ""}</dl></div>
-      <div class="sec"><h3>ラベル</h3>
-        <div class="chips">${(r.labels || []).map((l) => `<span class="chip lab-chip">${esc(l)}<button type="button" data-rmlab="${esc(l)}" aria-label="ラベル「${esc(l)}」を外す">✕</button></span>`).join("") || '<span class="why">まだありません</span>'}</div>
-        <div class="row2"><input id="d-lab" list="lab-d" placeholder="ラベルを入れて Enter" aria-label="ラベルを追加" class="lab-in">${labDatalist("lab-d")}<button class="btn" type="button" id="d-lab-add">追加</button></div>
-        <p class="hint">全角半角・空白・大文字小文字だけ違うものは、同じラベルにまとめます。</p>
-      </div>
-      <div class="sec"><h3>会の種類と名前</h3>
-        <div class="f"><label for="d-kai">会の種類</label><select id="d-kai">${Object.keys(KAI).map((k) => `<option ${k === r.kai ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+      </div>`;
+  }
+  function editTab(r) {
+    return `<div class="sec">
         <div class="f"><label for="d-name">名前</label><input id="d-name" value="${esc(r.title)}">${r.managed ? '<p class="hint">管理シートに行がある録画です。保存すると、シートの E 列（タイトル）にも同じ名前が入ります。R2 と YouTube の名前は 5 分ほどでそろいます。</p>' : ""}</div>
-        <div class="row2"><button class="btn" type="button" id="d-save">編集を保存</button><span class="why">⌘／Ctrl＋Enter でも保存</span></div>
+        <div class="f"><label for="d-kai">会の種類</label><select id="d-kai">${Object.keys(KAI).map((k) => `<option ${k === r.kai ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+        <div class="f"><label for="d-tbig">サムネの大きな一言（16 文字まで）</label><input id="d-tbig" maxlength="16" value="${esc(r.thumb?.big || "")}"></div>
+        <div class="f"><label for="d-tsub">サムネの補足（24 文字まで）</label><input id="d-tsub" maxlength="24" value="${esc(r.thumb?.sub || "")}"><p class="hint">大きな一言を空にして保存すると、AI が文字起こしから作り直します。</p></div>
+        <div class="row2"><button class="btn pri" type="button" id="d-save">編集を保存</button><span class="why">⌘／Ctrl＋Enter でも保存</span></div>
       </div>
-    </div>`;
+      <details class="sec more-info"><summary>録画の情報 ▼</summary><dl class="meta"><dt>収録日</dt><dd>${esc(r.date)}</dd>${r.minutes != null ? `<dt>長さ</dt><dd>${hm(r.minutes)}</dd>` : ""}<dt>大きさ</dt><dd>${r.size_gb != null ? r.size_gb.toFixed(2) + " GB" : "―"}</dd><dt>YouTube</dt><dd>${r.youtube ? "あり（限定公開）" : "なし"}</dd><dt>名前の正本</dt><dd>${r.managed ? "管理シートの E 列（この画面で変えるとシートにも入る）" : "この画面"}</dd>${r.issues.length ? `<dt>点検</dt><dd>${r.issues.map(esc).join("・")}</dd>` : ""}</dl></details>`;
+  }
+
+  // ---------- 文字起こし（2026-12-01 Naoki「録画した素材の文字起こしだけ欲しい」） ----------
+  const TX = {}; // 録画の id → { state: loading|ok|err, data, err }
+  let txMode = "clean", txTimes = true;
+  const at = (t) => { const s = Math.max(0, Math.floor(Number(t) || 0)), h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60; return (h ? `${h}:${String(m).padStart(2, "0")}` : String(m)) + ":" + String(ss).padStart(2, "0"); };
+  function txLines(d) { const clean = d.clean || []; return txMode === "clean" && clean.length ? clean : d.cues || []; }
+  function txText(d) {
+    let who = "";
+    return txLines(d).filter((l) => l && typeof l.x === "string" && l.x.trim()).map((l) => {
+      const w = l.w && l.w !== who ? `${l.w}：` : "";
+      if (l.w) who = l.w;
+      return `${txTimes ? `[${at(l.t)}] ` : ""}${w}${l.x.trim()}`;
+    }).join("\n\n");
+  }
+  async function loadTx(id, force) {
+    if (!force && TX[id] && TX[id].state !== "err") return TX[id];
+    TX[id] = { state: "loading" };
+    if (sel === id) redrawDrawer();
+    const r = await call("/transcript?id=" + encodeURIComponent(id));
+    TX[id] = r.ok ? { state: "ok", data: r } : { state: "err", err: errText(r) };
+    if (sel === id) redrawDrawer();
+    return TX[id];
+  }
+  function txTab(r) {
+    const t = TX[r.id];
+    if (!t || t.state === "loading") return '<p class="lead">文字起こしを読み込んでいます…</p>';
+    if (t.state === "err") return `<div class="err">文字起こしを読めませんでした：${esc(t.err)}</div><button class="btn" type="button" id="d-txretry">もう一度読む</button>`;
+    const d = t.data, hasClean = (d.clean || []).length > 0;
+    if (!(d.cues || []).length && !hasClean) return '<div class="issue"><p>この録画には文字起こしがありません（2024 年以前の一部の録画・手で上げた録画など）。</p></div>';
+    const text = txText(d), clean = txMode === "clean" && hasClean;
+    return `<div class="row2">${hasClean ? `<div class="seg" role="group" aria-label="文字起こしの形"><button type="button" id="d-txclean" aria-pressed="${clean}">整えた版</button><button type="button" id="d-txraw" aria-pressed="${!clean}">そのまま</button></div>` : '<span class="why">整えた版はまだありません（そのままを出しています）</span>'}
+        <label class="tog"><input type="checkbox" id="d-txtime" ${txTimes ? "checked" : ""}> 時刻を付ける</label></div>
+      <div class="row2" style="margin-top:8px"><button class="btn pri" type="button" id="d-txcopy2">全文をコピー</button><button class="btn" type="button" id="d-txdl">テキストファイルで保存（.txt）</button><span class="why">${text.length.toLocaleString()} 文字</span></div>
+      <div class="txbox" tabindex="0" role="region" aria-label="文字起こしの中身">${esc(text)}</div>
+      <p class="hint">話者の名前は「シアニン／参加者 n」に伏せています。</p>`;
+  }
+  async function copyTx(id) {
+    const t = await loadTx(id);
+    if (t.state !== "ok") { undo("文字起こしを読めませんでした：" + (t.err || ""), null); return; }
+    const text = txText(t.data);
+    if (!text) { undo("この録画には文字起こしがありません", null); return; }
+    const ok = await copy(text);
+    if (ok) undo(`文字起こしをコピーしました（${(t.data.clean || []).length && txMode === "clean" ? "整えた版" : "そのまま"}・${text.length.toLocaleString()} 文字）`, null);
+    else { dtab = "tx"; redrawDrawer(); undo("コピーできませんでした。「全文をコピー」を押してください", null); }
+  }
+  function downloadTx(id) {
+    const t = TX[id]; if (!t || t.state !== "ok") return;
+    const name = String(t.data.title || "文字起こし").replace(/[\\/:*?"<>|]+/g, "_").slice(0, 80) + ".txt";
+    const blob = new Blob([`${t.data.title}\n\n${txText(t.data)}\n`], { type: "text/plain;charset=utf-8" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = name;
+    root.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    undo(`「${name}」を保存しました`, null);
+  }
+
+  let dtab = "home";
+  function drawer() {
+    const r = D && D.rows.find((x) => x.id === sel);
+    if (!r) { $("#drawer").hidden = true; $("#scrim").hidden = true; return; }
+    const s = r.share;
+    const main = s && s.state === "on" ? `<button class="btn sm pri" type="button" data-copy="${esc(r.id)}">リンクをコピー</button>`
+      : s ? `<button class="btn sm" type="button" data-dtab="share">${s.state === "stop" ? "共有を止めています" : "共有の期限が切れています"} ▼</button>`
+      : r.issues.includes(ISSUE_ORDER[2]) ? "" : `<button class="btn sm pri" type="button" data-issue="${esc(r.id)}">リンクを発行してコピー</button>`;
+    $("#drawer").innerHTML = `<div class="dhead">
+      <div class="dh"><div class="dh-t"><h2 id="d-title">${esc(r.title)}</h2><p class="dsub">${esc(r.date)}・${esc(r.kai)}${r.minutes != null ? "・" + hm(r.minutes) : ""}${r.kind === "upload" ? "・アップロード" : ""}</p></div><button class="x" type="button" id="d-close" aria-label="閉じる">✕</button></div>
+      <div class="dq">${main}${s ? `<a class="btn sm" href="${esc(s.link)}" target="_blank" rel="noopener">見る画面を別タブで開く ↗</a>` : ""}<button class="btn sm" type="button" id="d-txcopy">文字起こしをコピー</button></div>
+      <div class="dtabs" role="tablist" aria-label="録画の詳細">${DTABS.map(([k, l]) => `<button type="button" role="tab" id="dt-${k}" data-dtab="${k}" aria-selected="${dtab === k}">${l}</button>`).join("")}</div>
+    </div>
+    <div class="db" role="tabpanel" aria-labelledby="dt-${dtab}">${dtab === "tx" ? txTab(r) : dtab === "share" ? shareTab(r) : dtab === "edit" ? editTab(r) : homeTab(r)}</div>`;
     $("#drawer").hidden = false; $("#scrim").hidden = false;
+  }
+  // 詳細だけを描き直す（タブの切り替え・文字起こしが届いたとき。表は描き直さない）
+  function redrawDrawer() {
+    const id = root.activeElement?.id;
+    drawer();
+    if (id) root.getElementById(id)?.focus();
+  }
+  function setDtab(k) {
+    dtab = k;
+    if (k === "tx" && sel) loadTx(sel);
+    redrawDrawer();
+    $("#dt-" + k)?.focus();
   }
   function openDetail(id) {
     lastFocus = root.activeElement;
     sel = id; render();
+    if (dtab === "tx") loadTx(id);
     setTimeout(() => { const f = $("#drawer [data-issue], #drawer [data-copy], #d-close"); f && f.focus(); }, 30);
   }
   function closeDetail() {
@@ -547,6 +648,11 @@ export function mountRecordings(host, { getToken }) {
     const iss = t.closest("[data-issue]"); if (iss) { e.stopPropagation(); return issue(iss.dataset.issue); }
     const cp = t.closest("[data-copy]");
     if (cp) { e.stopPropagation(); const r = D.rows.find((x) => x.id === cp.dataset.copy); const ok = r?.share && (await copy(r.share.link)); undo(ok ? "リンクをコピーしました" : "コピーできませんでした。リンクを選んでコピーしてください", null); return; }
+    const dt = t.closest("[data-dtab]"); if (dt) { e.stopPropagation(); return setDtab(dt.dataset.dtab); }
+    if (t.id === "d-txcopy" || t.id === "d-txcopy2") return sel && copyTx(sel);
+    if (t.id === "d-txdl") return sel && downloadTx(sel);
+    if (t.id === "d-txretry") return sel && loadTx(sel, true);
+    if (t.id === "d-txclean" || t.id === "d-txraw") { txMode = t.id === "d-txclean" ? "clean" : "raw"; redrawDrawer(); return; }
     if (t.id === "fbtn") { const m = $("#fmenu"); m.hidden = !m.hidden; t.setAttribute("aria-expanded", String(!m.hidden)); if (!m.hidden) m.querySelector("button")?.focus(); return; }
     const f = t.closest("[data-f]"); if (f) { filters.has(f.dataset.f) ? filters.delete(f.dataset.f) : filters.add(f.dataset.f); if (f.dataset.f === "yt") filters.delete("noyt"); if (f.dataset.f === "noyt") filters.delete("yt"); render(); $("#fbtn")?.focus(); return; }
     const rf = t.closest("[data-rmf]"); if (rf) { filters.delete(rf.dataset.rmf); render(); return; }
@@ -582,13 +688,24 @@ export function mountRecordings(host, { getToken }) {
     if (t.id === "sm-close" || t.id === "sm-cancel" || t.id === "sm-scrim") return closeSite();
     if (t.id === "sm-go") return putSite();
     if (t.id === "d-save") {
-      const r = D.rows.find((x) => x.id === sel); if (!r) return;
+      const r = D.rows.find((x) => x.id === sel); if (!r || busy) return;
       const kai = $("#d-kai").value, name = $("#d-name").value.trim();
       const item = { id: r.id };
       if (kai !== r.kai) item.kai = kai;
       // 2026-11-13（Naoki「録画の名前を変えたい」）：管理シートに行がある録画も変えられる。名前はシートの E 列へ書き戻す（zoom-to-youtube 第34版）
       if (name && name !== r.title) item.title = name;
-      if (Object.keys(item).length === 1) { undo("変わったところはありません", null); return; }
+      // 2026-12-01：サムネの言葉も「編集」タブの同じ保存で（前は別のボタン）
+      const big = $("#d-tbig").value, sub = $("#d-tsub").value;
+      const thumbChanged = big !== (r.thumb?.big || "") || sub !== (r.thumb?.sub || "");
+      const metaChanged = Object.keys(item).length > 1;
+      if (!metaChanged && !thumbChanged) { undo("変わったところはありません", null); return; }
+      if (thumbChanged) {
+        busy = true;
+        const tr = await call("/thumb", "POST", { id: r.id, big, sub });
+        busy = false;
+        if (!tr.ok) { undo(errText(tr), null); return; }
+        if (!metaChanged) { load(); undo(tr.thumb ? "サムネの言葉を編集で保存しました" : "サムネの言葉を AI に作り直してもらいます（5 分ほど）", null); return; }
+      }
       return setMeta([item], "編集を保存しました");
     }
     if (t.id === "suggest") {
@@ -626,15 +743,6 @@ export function mountRecordings(host, { getToken }) {
     }
     if (t.id === "bulk-add") return addBulk();
     if (t.id === "d-lab-add") return addOne();
-    if (t.id === "d-tsave") {
-      if (busy || !sel) return; busy = true;
-      const r = await call("/thumb", "POST", { id: sel, big: $("#d-tbig").value, sub: $("#d-tsub").value });
-      busy = false;
-      if (!r.ok) { undo(errText(r), null); return; }
-      load(); // 一言を先に出し、棚の読み直しは後ろで（押せたと分かるまでを短くするため・2026-11-15）
-      undo(r.thumb ? "サムネの言葉を編集で保存しました" : "サムネの言葉を AI に作り直してもらいます（5 分ほど）", null);
-      return;
-    }
     const rl = t.closest("[data-rmlab]"); if (rl) { const l = rl.dataset.rmlab; return setMeta([{ id: sel, labels_remove: [l] }], `ラベル「${l}」を外しました`, [{ id: sel, labels_add: [l] }]); }
     if (t.id === "manage-l") { e.stopPropagation(); return manage(); }
     const mr = t.closest("[data-mlren]"); if (mr) { const from = mr.dataset.mlren, to = root.getElementById("ren-" + mr.dataset.i).value.trim(); if (!to || to === from) return; return editLabel({ action: "rename", from, to }, `「${from}」の名前を変えました`, { action: "rename", from: to, to: from }); }
@@ -644,7 +752,7 @@ export function mountRecordings(host, { getToken }) {
     if (t.id === "up-close" || t.id === "up-scrim") return closeUpload();
     if (t.id === "up-cancel") return upState && upState.running ? abortUpload() : closeUpload();
     if (t.id === "up-go") return startUpload();
-    const op = t.closest("[data-open]"); if (op) { e.stopPropagation(); return openDetail(op.dataset.open); }
+    const op = t.closest("[data-open]"); if (op) { e.stopPropagation(); dtab = "share"; return openDetail(op.dataset.open); }
     const tr = t.closest("tr.rw[data-id]"); if (tr) return openDetail(tr.dataset.id);
     if (!t.closest(".pop")) { const m = $("#fmenu"); if (m && !m.hidden) { m.hidden = true; $("#fbtn").setAttribute("aria-expanded", "false"); } }
   });
@@ -652,6 +760,7 @@ export function mountRecordings(host, { getToken }) {
   root.addEventListener("change", async (e) => {
     const t = e.target;
     if (t.id === "intx") { inTx = t.checked; txIds = null; render(); $("#q")?.focus(); return; }
+    if (t.id === "d-txtime") { txTimes = t.checked; redrawDrawer(); return; }
     const r = D.rows.find((x) => x.id === sel);
     if (r && t.id === "d-yt") return setRoute(r.id, { youtube: t.checked }, t.checked ? "YouTube に上げるをオンにしました（5 分以内に上げます）" : "YouTube に上げるをオフにしました");
     if (r && t.id === "d-in") return setRoute(r.id, { site: t.checked }, t.checked ? "会員サイトに入れるをオンにしました" : "会員サイトに入れるをオフにしました");
@@ -712,7 +821,7 @@ export function mountRecordings(host, { getToken }) {
       return;
     }
     if (e.key === "Enter" && e.target.matches?.("tr.rw")) { openDetail(e.target.dataset.id); return; }
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && e.target.id === "d-name") { $("#d-save").click(); return; }
+    if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && ["d-name", "d-tbig", "d-tsub"].includes(e.target.id)) { $("#d-save").click(); return; }
     // アップロードの窓の中で Tab を回す（便 C）
     if (e.key === "Tab" && $("#up")) {
       const f = [...$("#up").querySelectorAll("button,input,select")].filter((x) => !x.disabled);
@@ -723,7 +832,7 @@ export function mountRecordings(host, { getToken }) {
     }
     // 詳細の窓の中で Tab を回す
     if (e.key === "Tab" && sel) {
-      const f = [...$("#drawer").querySelectorAll("button,input,select,a[href]")].filter((x) => !x.disabled);
+      const f = [...$("#drawer").querySelectorAll("button,input,select,a[href],summary,[tabindex='0']")].filter((x) => !x.disabled);
       if (!f.length) return;
       const first = f[0], last = f[f.length - 1], cur = root.activeElement;
       if (e.shiftKey && cur === first) { e.preventDefault(); last.focus(); }
@@ -734,7 +843,7 @@ export function mountRecordings(host, { getToken }) {
   return {
     open: () => { if (!D) load(); else render(); },
     // 出し先のスイッチ：メールの住所（/admin#recording/<id>）から、その録画の詳細を開く
-    openRec: async (id) => { if (!D) await load(); if (D && D.rows.some((x) => x.id === id)) openDetail(id); },
+    openRec: async (id) => { if (!D) await load(); if (D && D.rows.some((x) => x.id === id)) { dtab = "share"; openDetail(id); } },
     // 毎週の確認：日曜のメールの住所（/admin#recordings-week）から開く
     openWeek: async () => { if (!D) await load(); setTab("week"); },
   };

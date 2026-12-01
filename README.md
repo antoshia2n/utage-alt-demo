@@ -219,3 +219,10 @@ DocuSign を解約しても、契約の作成 → 署名 → 保管 → 検索�
 - ZIP の中：はじめに.txt・契約の台帳.csv（書類 1 つ 1 行・指紋つき）・更新と解約の履歴.csv・書類/（取引年月日_取引先_金額_種類_番号）。しまった契約も入る。90MB まで
 - 表：`b_contract_history`（正本は `supabase/b_contract_history.sql`・本番に流し済み・直せない・消せない）
 - MCP：`get_contract_history`・`renew_contract`・`cancel_contract`（自動）
+
+## 録画の棚の直し（2026-12-01）
+
+- 表は横にスクロールし、右端の「操作」の列は貼り付けていつも見える
+- 一覧が届いたらすぐ描き、会員サイト・出し先の決まり・今週の確認はあとから埋める
+- 詳細：上にボタン 3 つ（リンクをコピー・見る画面・文字起こしをコピー）、タブ 4 つ（概要・文字起こし・公開と共有・編集）
+- 文字起こし：`GET /api/admin/recordings/transcript`（正本は zoom-to-youtube 第57版の `transcript`）。MCP：`recording_transcript`（自動）
