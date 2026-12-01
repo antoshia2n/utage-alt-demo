@@ -52,8 +52,30 @@ export function matchFolder(name, list) {
 }
 const formatFolders = (f) => [...f.me.map((n) => `me:${n}`), ...f.person.map((n) => `person:${n}`)].join("\n");
 
+// 2026-12-01（スライド制作 便②・Naoki OK 19:00）：仕分けの AI を Claude Haiku に替える（鍵 ANTHROPIC_API_KEY があるとき）。
+// Workers AI（Llama）は画像の実績を「実績ではなさそう」と返すことが多く、受け箱 19 件のほとんどがそれだった。
+// 同じ画像を shia2n-mcp の shots__look（Claude Haiku）は実績と見分けられた。鍵が無ければ今までどおり Workers AI
+export const CLAUDE_MODEL = "claude-haiku-4-5-20251001";
+export function toClaudeContent(content) {
+  return content.map((c) => {
+    if (c.type === "image_url") { const m = String(c.image_url?.url || "").match(/^data:([^;,]+);base64,(.*)$/); return m ? { type: "image", source: { type: "base64", media_type: m[1], data: m[2] } } : null; }
+    return { type: "text", text: String(c.text || "") };
+  }).filter(Boolean).sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1)); // 画像を先に
+}
+
 export function makeResults(h) {
   const { db, logInbound } = h;
+  const doFetch = h.fetch || ((...a) => fetch(...a));
+  async function askModel(env, sys, content) {
+    if (env.ANTHROPIC_API_KEY) {
+      const r = await doFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ model: CLAUDE_MODEL, max_tokens: 500, temperature: 0.1, system: sys, messages: [{ role: "user", content: toClaudeContent(content) }] }) });
+      if (!r.ok) throw new Error(`claude ${r.status}: ${(await r.text().catch(() => "")).slice(0, 200)}`);
+      const j = await r.json();
+      return (j.content || []).filter((b) => b.type === "text").map((b) => b.text).join("");
+    }
+    const r = await env.AI.run(AI_MODEL, { messages: [{ role: "system", content: sys }, { role: "user", content }], max_tokens: 500, temperature: 0.1 });
+    return typeof r?.response === "string" ? r.response : JSON.stringify(r?.response ?? r?.result?.response ?? "");
+  }
 
   async function readFolders(env) {
     const rows = await db(env, "GET", `settings?select=value&key=eq.${FOLDER_KEY}`);
@@ -97,7 +119,7 @@ export function makeResults(h) {
   // ---------- AI の仕分け ----------
   async function classify(env, row, { image, text } = {}) {
     const f = await readFolders(env);
-    if (!env.AI || typeof env.AI.run !== "function") return { ai: "failed", ai_note: "AI につながっていない" };
+    if (!env.ANTHROPIC_API_KEY && (!env.AI || typeof env.AI.run !== "function")) return { ai: "failed", ai_note: "AI につながっていない" };
     const sys = [
       "あなたは実績の棚の仕分け係。渡されたスクショか投稿の文から、成果を読み取って JSON 1 つだけを返す。説明や前置きは書かない。",
       "成果は画像や文に書いてある数字をそのまま写す。足し算・かけ算・合計・換算はしない（書いていない数字を作らない）。実績（成果の報告）ではないもの（価格表・説明の画面など）なら is_result を false にする。",
@@ -110,8 +132,7 @@ export function makeResults(h) {
     if (image) content.push({ type: "image_url", image_url: { url: image } });
     let out;
     try {
-      const r = await env.AI.run(AI_MODEL, { messages: [{ role: "system", content: sys }, { role: "user", content }], max_tokens: 500, temperature: 0.1 });
-      const raw = typeof r?.response === "string" ? r.response : JSON.stringify(r?.response ?? r?.result?.response ?? "");
+      const raw = await askModel(env, sys, content);
       const m = raw.match(/\{[\s\S]*\}/);
       out = m ? JSON.parse(m[0]) : null;
     } catch (e) {
@@ -257,6 +278,19 @@ export function makeResults(h) {
     return { ok: true, item: view(done) };
   }
 
+  // 2026-12-01：受け箱（フォルダが空）の行を、古い順に AI にもう一度仕分けさせる（画面の「もう一度仕分け」を 1 件ずつ押すのと同じ）。
+  // 人が確かめた行は成果を書き換えない（classify の決まりのまま）。1 回に 10 件まで（AI を 1 件ずつ呼ぶため）
+  async function resortInbox(env, { limit } = {}, actor) {
+    const n = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 10);
+    const rows = await db(env, "GET", `${T}?select=id&archived=eq.false&folder=eq.&order=created_at.asc&limit=${n}`);
+    const out = [];
+    for (const r of rows) {
+      try { const x = await resort(env, r.id, actor); out.push(x.ok ? { id: r.id, whose: x.item.whose, folder: x.item.folder, title: x.item.title, ai: x.item.ai, ai_note: x.item.ai_note } : { id: r.id, error: x.error }); }
+      catch (e) { out.push({ id: r.id, error: String((e && e.message) || e).slice(0, 120) }); }
+    }
+    return { ok: true, tried: out.length, sorted: out.filter((x) => x.folder).length, items: out };
+  }
+
   async function file(env, id) {
     const row = await get(env, id);
     if (!row || !row.r2_key || !env.IMAGES) return null;
@@ -333,5 +367,5 @@ export function makeResults(h) {
     return await upload(env, { name: nm, size: String(buf.byteLength), body: buf, whose, folder, source: "mcp", key }, actor);
   }
 
-  return { list, get, upload, addLink, addImage, save, resort, file, folderEdit, readFolders, driveStatus, drainDrive, find, one };
+  return { list, get, upload, addLink, addImage, save, resort, resortInbox, file, folderEdit, readFolders, driveStatus, drainDrive, find, one };
 }
