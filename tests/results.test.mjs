@@ -243,3 +243,15 @@ test("受け箱の仕分け直しは、呼ぶたびに次の行へ回る（実�
   assert.equal(seen.size, 3, "2 回で 3 件とも回った");
   assert.equal((await res.resortInbox(env, {}, "ai")).tried, 3, "既定は 3 件");
 });
+
+test("仕分けの指示：実績に当たるもの・whose の決め方を AI に渡す・ファイル名を手がかりに渡す・ids で受け箱でない行も直せる", async () => {
+  const { res, env, s, sent } = setupClaude(JSON.stringify({ is_result: true, whose: "me", folder: "売上・成約", title: "売上 1 万円", confident: true }));
+  const r = await res.upload(env, { name: "ミレさん初X経由案件報告.png", size: "7", type: "image/png", body: png(), whose: "person", folder: "収益化" }, "a");
+  assert.match(sent[0].body.system, /実績に当たるもの：/);
+  assert.match(sent[0].body.system, /whose の決め方：/);
+  assert.match(sent[0].body.messages[0].content.find((c) => c.type === "text").text, /ファイル名（または前の題）：ミレさん初X経由案件報告/);
+  assert.equal(r.item.folder, "収益化", "フォルダを開いて入れたものはそのまま");
+  const x = await res.resortInbox(env, { ids: [r.item.id, "だめな id"] }, "ai");
+  assert.equal(x.tried, 1, "正しい id だけ");
+  assert.equal(s.t.b_results[0].folder, "売上・成約", "受け箱でなくても仕分け直した");
+});

@@ -122,13 +122,18 @@ export function makeResults(h) {
     if (!env.ANTHROPIC_API_KEY && (!env.AI || typeof env.AI.run !== "function")) return { ai: "failed", ai_note: "AI につながっていない" };
     const sys = [
       "あなたは実績の棚の仕分け係。渡されたスクショか投稿の文から、成果を読み取って JSON 1 つだけを返す。説明や前置きは書かない。",
-      "成果は画像や文に書いてある数字をそのまま写す。足し算・かけ算・合計・換算はしない（書いていない数字を作らない）。実績（成果の報告）ではないもの（価格表・説明の画面など）なら is_result を false にする。",
+      "成果は画像や文に書いてある数字をそのまま写す。足し算・かけ算・合計・換算はしない（書いていない数字を作らない）。",
+      // 2026-12-01（Naoki OK 19:44）：「成果の報告」だけだと、分析画面・売上の一覧・バズったポスト・感謝の DM まで「実績ではなさそう」になった。
+      // shia2n-mcp の shots__look（同じ画像を正しく見分けた）の決め方に寄せて、実績に当たるものと当たらないものを並べる
+      "実績に当たるもの：X や note の分析画面（フォロワー数・インプレッション・いいね・スキ）、売上・入金・申込の通知や一覧、セミナーの申込・参加の数、反応の多い（バズった）ポスト、生徒やお客さんからの成果の報告・感想・お礼・案件が取れた知らせの DM やポスト。",
+      "実績でないもの（is_result を false）：価格表・商品の説明・アプリの設定や作業中の画面・他人の参考ポスト・成果の数字も声も写っていないもの。",
+      "whose の決め方：名前やアイコンの写っていない分析画面・売上の画面・セミナーの集客の数字・シアニンのポストは me（シアニン本人の画面）。生徒・お客さんの名前やアイコンが写った DM・報告・ポストは person。ファイル名に人の名前があればその人（person）の実績の手がかりにする。",
       "形：{\"is_result\":true か false,\"whose\":\"me か person\",\"folder\":\"下のフォルダの名前のどれかを一字も変えずにそのまま写す。合うものが無ければ空\",\"title\":\"成果を 1 行（書いてある数字をそのまま。例：3 か月で X フォロワー 1,000 人）\",\"who_name\":\"誰の実績か（名前か @ID。分からなければ空）\",\"achieved_on\":\"YYYY-MM-DD（読めなければ空）\",\"labels\":[\"短いラベル 1〜4 個\"],\"quote\":\"本人の言葉があれば 1〜2 文（無ければ空）\",\"confident\":true か false,\"note\":\"迷った理由を 1 文（無ければ空）\"}",
       `me（自分の実績＝シアニン本人。X の @${SELF_X.join("・@")} やシアニンの売上）のフォルダ：${f.me.join("／") || "（なし）"}`,
       `person（生徒・お客さんの実績）のフォルダ：${f.person.join("／") || "（なし）"}`,
       "confident は「成果の数字が読めて、合うフォルダがある」なら true。誰の実績か・いつかが分からなくても true でよい（空のまま返す）。数字がかすれて読み違えそうなとき、どのフォルダにも合わないときだけ false。",
     ].join("\n");
-    const content = [{ type: "text", text: [text ? `投稿の文：\n${clean(text, 3000)}` : "", row.link_url ? `住所：${row.link_url}` : "", "この実績を仕分けて。"].filter(Boolean).join("\n\n") }];
+    const content = [{ type: "text", text: [text ? `投稿の文：\n${clean(text, 3000)}` : "", row.link_url ? `住所：${row.link_url}` : "", row.r2_key && row.title ? `ファイル名（または前の題）：${clean(row.title, 200)}` : "", "この実績を仕分けて。"].filter(Boolean).join("\n\n") }];
     if (image) content.push({ type: "image_url", image_url: { url: image } });
     let out;
     try {
@@ -282,9 +287,11 @@ export function makeResults(h) {
   // 人が確かめた行は成果を書き換えない（classify の決まりのまま）。
   // 2026-12-01 直し：古く作った順だと、実績でない行がいつまでも先頭に残り、先へ進まなかった。いちばん前に触った順（updated_at）にして、
   // 呼ぶたびに次の行へ回るようにした。1 回に 3 件まで（既定 3・AI を 1 件ずつ呼ぶので、shia2n-mcp から呼ぶときの待ち時間に収めるため）
-  async function resortInbox(env, { limit } = {}, actor) {
+  // ids を渡すと、受け箱でなくてもその行（5 件まで）を仕分け直す（AI が違うフォルダに入れた行を直すため。確かめ済みの行の成果は書き換えない）
+  async function resortInbox(env, { limit, ids } = {}, actor) {
     const n = Math.min(Math.max(parseInt(limit, 10) || 3, 1), 5);
-    const rows = await db(env, "GET", `${T}?select=id&archived=eq.false&folder=eq.&order=updated_at.asc&limit=${n}`);
+    const want = (Array.isArray(ids) ? ids : []).map(String).filter((x) => UUID_RE.test(x)).slice(0, 5);
+    const rows = want.length ? want.map((id) => ({ id })) : await db(env, "GET", `${T}?select=id&archived=eq.false&folder=eq.&order=updated_at.asc&limit=${n}`);
     const out = [];
     for (const r of rows) {
       try { const x = await resort(env, r.id, actor); out.push(x.ok ? { id: r.id, whose: x.item.whose, folder: x.item.folder, title: x.item.title, ai: x.item.ai, ai_note: x.item.ai_note } : { id: r.id, error: x.error }); }
