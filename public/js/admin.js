@@ -1434,6 +1434,7 @@ function bookingTypeForm(t, r = {}) {
     <section class="card hidden" data-btpane="who"><h3 class="bt-h">公開範囲</h3><p class="note bt-hint">「一般公開」か「会員限定」を選びます。会員限定のときは条件を追加します。条件のどれか 1 つに当てはまれば予約できます。</p>
       <div class="bt-opts"><label class="bt-opt"><input type="radio" name="bt-aud" value="public"${aud === "public" ? " checked" : ""}><span><b>一般公開</b><small>ページに埋め込み、名前とメールで予約（見込み客・セミナー参加者など）</small></span></label>
         <label class="bt-opt"><input type="radio" name="bt-aud" value="member"${aud === "member" ? " checked" : ""}><span><b>会員限定</b><small>マイページの「予約」に表示。ログイン情報で予約</small></span></label></div>
+      <label class="check" style="margin-top:12px"><input type="checkbox" id="bt-ic"${(t ? (t.after_actions || []).includes("ic_person") : aud === "public") ? " checked" : ""}> <span>予約したら、コンサルマネージャーの一覧に足す（状態「ZOOM予定」・同じメールの人がいれば足さない）</span></label>
       <div id="bt-member" class="${aud === "member" ? "" : "hidden"}">
         <div class="bt-rule"><b>次の会員プランのどれか</b><div class="chips">${BT_ENT.map(([k, n]) => `<label class="chipc"><input type="checkbox" data-ent="${k}"${ents.has(k) ? " checked" : ""}> ${esc(n)} <small>${btEntCounts[k] || 0} 人</small></label>`).join("")}</div></div>
         <div class="bt-or">または</div>
@@ -1614,7 +1615,7 @@ function wireBookingTypeForm(t, r = {}) {
       audience: aud, entitlements: [...document.querySelectorAll("#bt [data-ent]:checked")].map((x) => x.dataset.ent),
       allowed_members: [...document.querySelectorAll("#bt-people .person")].map((x) => x.dataset.pid),
       questions: btReadQs(),
-      after_actions: aud === "member" && $("bt-shr").checked ? ["shr_next_mtg"] : [],
+      after_actions: [...(aud === "member" && $("bt-shr").checked ? ["shr_next_mtg"] : []), ...($("bt-ic").checked ? ["ic_person"] : [])],
     };
     const go = (pane, sel, msg) => { document.querySelector(`#seminar-detail [data-btp="${pane}"]`)?.click(); $("bt-savebar").classList.remove("hidden"); $("bt-status").textContent = msg; const f = document.querySelector(sel); if (f) f.focus(); };
     if (aud === "member" && !body.entitlements.length && !body.allowed_members.length) return go("who", "#bt [data-ent]", "会員限定のときは、会員プランか個別ユーザーを 1 つ以上選択してください");

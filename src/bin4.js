@@ -72,11 +72,14 @@ export function makeBin4(h) {
     const people = ids.length ? await db(env, "GET", `customers?select=id,name,email&id=in.(${ids.join(",")})`) : [];
     const pmap = Object.fromEntries(people.map((p) => [p.id, p]));
     const dm = await dealMap(env);
+    // 2026-12-01：コンサルマネージャーの一覧に足したか（added＝足した／exists＝もういた／failed＝失敗・reason／null＝スイッチがオフか、この仕組みより前の予約）
+    const cm = h.consultResults ? await h.consultResults(env).catch(() => ({})) : {};
     return {
       ok: true, count: list.length,
       consults: list.map((b) => ({
         person_id: b.customer_id, name: pmap[b.customer_id] ? pmap[b.customer_id].name : "", email: pmap[b.customer_id] ? pmap[b.customer_id].email : "",
         slot: b.slot, label: fmtJst(b.slot), topic: b.topic, stage: dm[b.customer_id] ? dm[b.customer_id].stage : "booked",
+        consult_manager: cm[b.customer_id + "|" + b.slot] || null,
       })),
     };
   }
