@@ -220,7 +220,7 @@ test("Claude が失敗したら AI が読めなかった（受け箱）・鍵が
   assert.deepEqual(toClaudeContent([{ type: "text", text: "t" }, { type: "image_url", image_url: { url: "data:image/png;base64,QUJD" } }]).map((x) => x.type), ["image", "text"]);
 });
 
-test("受け箱の仕分け直し：古い順に 10 件まで・フォルダが決まった数を返す・フォルダのある行には触らない", async () => {
+test("受け箱の仕分け直し：5 件まで・フォルダが決まった数を返す・フォルダのある行には触らない", async () => {
   let n = 0;
   const { res, env, s } = setupClaude(() => (++n <= 2 ? JSON.stringify({ is_result: false }) : JSON.stringify({ is_result: true, whose: "person", folder: "収益化", title: "初案件", confident: true })));
   await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
@@ -228,7 +228,18 @@ test("受け箱の仕分け直し：古い順に 10 件まで・フォルダが�
   await res.upload(env, { name: "c.png", size: "7", type: "image/png", body: png(), whose: "me", folder: "売上・成約" }, "a");
   assert.equal(s.t.b_results.filter((r) => !r.folder).length, 2, "2 件が受け箱");
   const r = await res.resortInbox(env, { limit: 50 }, "ai");
-  assert.equal(r.ok, true); assert.equal(r.tried, 2); assert.equal(r.sorted, 2);
+  assert.equal(r.ok, true); assert.equal(r.tried, 2, "受け箱は 2 件"); assert.equal(r.sorted, 2);
   assert.ok(r.items.every((x) => x.folder === "収益化"));
   assert.equal(s.t.b_results.find((x) => x.title === "c" || x.folder === "売上・成約").folder, "売上・成約");
+});
+
+test("受け箱の仕分け直しは、呼ぶたびに次の行へ回る（実績でない行が先頭に居座らない）", async () => {
+  const { res, env, s } = setupClaude(JSON.stringify({ is_result: false }));
+  for (const nm of ["a.png", "b.png", "c.png"]) { await res.upload(env, { name: nm, size: "7", type: "image/png", body: png() }, "a"); await new Promise((r) => setTimeout(r, 3)); }
+  const first = await res.resortInbox(env, { limit: 2 }, "ai");
+  await new Promise((r) => setTimeout(r, 3));
+  const second = await res.resortInbox(env, { limit: 2 }, "ai");
+  const seen = new Set([...first.items, ...second.items].map((x) => x.id));
+  assert.equal(seen.size, 3, "2 回で 3 件とも回った");
+  assert.equal((await res.resortInbox(env, {}, "ai")).tried, 3, "既定は 3 件");
 });

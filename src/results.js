@@ -279,10 +279,12 @@ export function makeResults(h) {
   }
 
   // 2026-12-01：受け箱（フォルダが空）の行を、古い順に AI にもう一度仕分けさせる（画面の「もう一度仕分け」を 1 件ずつ押すのと同じ）。
-  // 人が確かめた行は成果を書き換えない（classify の決まりのまま）。1 回に 10 件まで（AI を 1 件ずつ呼ぶため）
+  // 人が確かめた行は成果を書き換えない（classify の決まりのまま）。
+  // 2026-12-01 直し：古く作った順だと、実績でない行がいつまでも先頭に残り、先へ進まなかった。いちばん前に触った順（updated_at）にして、
+  // 呼ぶたびに次の行へ回るようにした。1 回に 3 件まで（既定 3・AI を 1 件ずつ呼ぶので、shia2n-mcp から呼ぶときの待ち時間に収めるため）
   async function resortInbox(env, { limit } = {}, actor) {
-    const n = Math.min(Math.max(parseInt(limit, 10) || 10, 1), 10);
-    const rows = await db(env, "GET", `${T}?select=id&archived=eq.false&folder=eq.&order=created_at.asc&limit=${n}`);
+    const n = Math.min(Math.max(parseInt(limit, 10) || 3, 1), 5);
+    const rows = await db(env, "GET", `${T}?select=id&archived=eq.false&folder=eq.&order=updated_at.asc&limit=${n}`);
     const out = [];
     for (const r of rows) {
       try { const x = await resort(env, r.id, actor); out.push(x.ok ? { id: r.id, whose: x.item.whose, folder: x.item.folder, title: x.item.title, ai: x.item.ai, ai_note: x.item.ai_note } : { id: r.id, error: x.error }); }
