@@ -110,7 +110,7 @@ test("会員が予約する：空きを選び、必須の答えを書き、受�
   const ev = st.table("events").find((e) => e.type === "consult_booked");
   assert.equal(ev.payload.answers.length, 3);
   assert.equal(ev.payload.type_id, t.id);
-  assert.deepEqual(after[0], { id: stu.id, acts: ["shr_next_mtg"], ev: { booked: slot } });
+  assert.deepEqual(after[0], { id: stu.id, acts: ["shr_next_mtg"], ev: { booked: slot, name: stu.name, email: stu.email, type_slug: "shiarabo-consult" } });
   const v2 = await bk.forMember(env, stu, basic, false);
   assert.equal(v2.mine.length, 1);
   assert.equal(v2.types[0].booked, true);
@@ -179,7 +179,7 @@ test("日時を変更：いまの予約を新しい時刻に入れ替え、終�
   const mine = (await bk.forMember(env, stu, basic, false)).mine;
   assert.deepEqual(mine.map((x) => x.slot), [b2]);
   assert.equal(mine[0].slug, "shiarabo-consult");
-  assert.deepEqual(after.at(-1).ev, { booked: b2 });
+  assert.equal(after.at(-1).ev.booked, b2);
   assert.ok(st.table("events").some((e) => e.type === "consult_canceled" && e.payload.moved_to === b2));
 });
 

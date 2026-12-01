@@ -27,7 +27,7 @@ const WINDOW_MS = 3 * 3600e3;
 const now = () => new Date().toISOString();
 const KEY_RE = /^[a-z0-9][a-z0-9_-]{0,40}$/;
 export const AUDIENCES = ["public", "member"];
-export const AFTER_ACTIONS = ["shr_next_mtg"];
+export const AFTER_ACTIONS = ["shr_next_mtg", "ic_person"];
 // 回答形式：短文・長文・単一選択・複数選択・数値（選択式は options に選択肢）
 export const Q_KINDS = ["text", "textarea", "radio", "check", "number"];
 const CHOICE = new Set(["radio", "check"]);
@@ -433,7 +433,7 @@ export function makeBooking(h) {
     }
     if ("after_actions" in args) {
       const arr = (Array.isArray(args.after_actions) ? args.after_actions : []).map(String);
-      if (arr.some((k) => !AFTER_ACTIONS.includes(k))) return { ok: false, error: "bad_after_actions", note: "使えるのは shr_next_mtg（しあらぼ管理の次の面談）" };
+      if (arr.some((k) => !AFTER_ACTIONS.includes(k))) return { ok: false, error: "bad_after_actions", note: "使えるのは shr_next_mtg（しあらぼ管理の次の面談）と ic_person（コンサルマネージャーの一覧に足す）" };
       row.after_actions = [...new Set(arr)];
     }
     for (const k of ["gcal_write", "gcal_invite"]) if (k in args) row[k] = !!args[k];
@@ -453,6 +453,8 @@ export function makeBooking(h) {
         row.reminders = r.reminders;
       }
     }
+    // 2026-12-01：新しく作る一般公開のメニューは、最初から「コンサルマネージャーの一覧に足す」をオンにする
+    if (!cur && !("after_actions" in args) && (row.audience || "public") === "public") row.after_actions = ["ic_person"];
     if ("active" in args) row.active = !!args.active;
     if ("archived" in args) row.archived_at = args.archived ? now() : null;
     let out;
@@ -592,7 +594,9 @@ export function makeBooking(h) {
     if (gev) { b.gcal_event_id = gev.id; b.gcal_staff_id = gev.staff_id; }
     await addEvent(env, reg.id, "consult_booked", b, "site");
     const mail = person ? await notifyNow(env, t, b, person, "booked") : "failed";
-    await logInbound(env, "booking", { slug: t.slug, slot: iso }, { ok: true, is_new: reg.is_new, mail }, 200);
+    let after = null;
+    if (afterBooked && (t.after_actions || []).length) after = await afterBooked(env, reg.id, t.after_actions, { booked: iso, name: (person && person.name) || body.name || "", email: (person && person.email) || body.email || "", type_slug: t.slug }).catch((e) => ({ error: String(e.message || e) }));
+    await logInbound(env, "booking", { slug: t.slug, slot: iso }, { ok: true, is_new: reg.is_new, mail, after }, 200);
     let thanks_url = null;
     if (t.thanks_page_slug) {
       const [tp] = await db(env, "GET", `b_pages?select=slug,status&slug=eq.${t.thanks_page_slug}`);
@@ -691,7 +695,7 @@ export function makeBooking(h) {
     if (moving) { await addEvent(env, customer.id, "consult_canceled", { slot: moving.slot, type_id: t.id, type_title: t.title, moved_to: iso }, "site"); await gcalRemove(env, moving, t); await notifyNow(env, t, moving, customer, "canceled", "site", "staff").catch(() => "failed"); }
     const mail = await notifyNow(env, t, b, customer, "booked").catch(() => "failed");
     let after = null;
-    if (afterBooked && (t.after_actions || []).length) after = await afterBooked(env, customer.id, t.after_actions, { booked: iso }).catch((e) => ({ error: String(e.message || e) }));
+    if (afterBooked && (t.after_actions || []).length) after = await afterBooked(env, customer.id, t.after_actions, { booked: iso, name: customer.name || "", email: customer.email || "", type_slug: t.slug }).catch((e) => ({ error: String(e.message || e) }));
     await logInbound(env, "booking", { slug: t.slug, slot: iso, member: true }, { ok: true, mail, after }, 200);
     return { ok: true, slot: iso, label: fmtJst(iso), end: endLabel(iso, m), minutes: m, moved: !!moving, mail };
   }

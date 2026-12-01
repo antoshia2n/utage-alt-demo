@@ -42,6 +42,7 @@
 import { appChannel, serveApp } from "./channel.js";
 import { makeBin3 } from "./bin3.js";
 import { makeBin4 } from "./bin4.js";
+import { makeConsultSync } from "./consultsync.js";
 import { makeGuard } from "./guard.js";
 import { makeSell } from "./sell.js";
 import { makeDeliver } from "./deliver.js";
@@ -228,7 +229,7 @@ const bin3 = makeBin3({ db, addEvent, logInbound, json, mailcfg, onCharge: (env,
   const r = await push.send(env, { title: "定期の入金：B が知らない定期", body: `${data && data.amount != null ? Number(data.amount).toLocaleString() + " 円の" : ""}定期の入金の知らせが届きましたが、B に始まりの記録がありません。売上管理に入っていない可能性があります。定期の番号 ${String(subId).slice(0, 8)}…`, url: "/admin", tag: "sales" });
   return !!(r && r.ok);
 } });
-const bin4 = makeBin4({ db, addEvent, bin3 });
+const bin4 = makeBin4({ db, addEvent, bin3, consultResults: (env) => consultSync.results(env) });
 const guard = makeGuard({ db, logInbound });
 const explainApprovals = makeExplain({ db });
 const bridge = makeBridge({ db, rawDb, addEvent, secretHeaders });
@@ -266,9 +267,27 @@ const booking = makeBooking({ gcal, db, addEvent, logInbound, bin3, registerPers
 
 // 予約のあとに書く先（2026-11-05 Naoki OK）：shr_next_mtg＝しあらぼ管理のその生徒の「次の面談」（日本時間の日付）。
 //   予約したらその日を入れ、取り消したら、その日が入っているときだけ空にする。しあらぼ管理の生徒に結ばれていない人は何もしない
+// 2026-12-01 Naoki OK：ic_person＝コンサルマネージャーの一覧（ic_persons）に足す（中身は src/consultsync.js）。予約したときだけ動き、取り消しでは消さない。
+//   2 つは別々に動かし、片方が失敗してももう片方は止めない
 export function jstDate(iso) { return new Date(Date.parse(iso) + 9 * 3600e3).toISOString().slice(0, 10); }
+const consultSync = makeConsultSync({ db, logInbound });
 async function afterBooked(env, customerId, acts, ev) {
-  if (!(acts || []).includes("shr_next_mtg")) return null;
+  const out = {};
+  if ((acts || []).includes("shr_next_mtg")) {
+    const r = await afterShrNextMtg(env, customerId, ev).catch((e) => ({ shr_next_mtg: "failed", error: String(e.message || e) }));
+    if (r) Object.assign(out, r);
+  }
+  if ((acts || []).includes("ic_person") && ev.booked) {
+    let { name, email } = ev;
+    if (!email) {
+      const [p] = await db(env, "GET", `customers?select=name,email&id=eq.${customerId}`).catch(() => []);
+      if (p) { name = name || p.name; email = p.email; }
+    }
+    out.ic_person = await consultSync.add(env, { customer_id: customerId, name, email, slot: ev.booked, type_slug: ev.type_slug });
+  }
+  return Object.keys(out).length ? out : null;
+}
+async function afterShrNextMtg(env, customerId, ev) {
   const [a] = await rawDb(env, "GET", `member_alias?select=value&member_id=eq.${customerId}&kind=eq.shr_student_id&limit=1`);
   if (!a) return { shr_next_mtg: "not_linked" };
   const sid = encodeURIComponent(a.value);
@@ -3020,7 +3039,7 @@ const TOOLS = [
     name: "list_consults",
     screen: "deals",
     say: "個別相談の予約を見る",
-    description: "個別相談の予約の一覧（近い順）。各予約に人と商談の段階（booked・done・won・lost）が付く。0 件は count: 0。include_past で終わった枠も含める。",
+    description: "個別相談の予約の一覧（近い順）。各予約に人と商談の段階（booked・done・won・lost）が付く。consult_manager はコンサルマネージャーの一覧に足したか（result：added＝足した／exists＝同じメールの人がもういた／failed＝失敗・reason に理由。null はメニューのスイッチがオフか 2026-12-01 より前の予約）。0 件は count: 0。include_past で終わった枠も含める。",
     inputSchema: { type: "object", properties: { include_past: { type: "boolean" } } },
   },
   {
@@ -3071,7 +3090,7 @@ const TOOLS = [
     name: "set_booking_type",
     screen: "deals",
     say: "個別相談の予約の種類を作る・直す",
-    description: "予約の種類を作る・直す。承認が要る道具。作るときは title と slug が要る。ほかに minutes（長さ・既定 30）・weekdays（0＝日〜6＝土の配列・既定 月〜金）・times（例 10:00-12:00,20:00-22:00・日本時間）・days_ahead（何日先まで・既定 14）・min_notice_hours（何時間前まで・既定 12）・zoom_url・thanks_page_slug（予約のあとに移るページ）・avoid_calendar（Google カレンダーの予定を避けるか・既定 true）・remind_minutes（前日の知らせを何分前に・既定 1440・空で送らない）・confirm_subject・confirm_body・remind_subject・remind_body（{{name}}・{{title}}・{{date}}・{{minutes}}・{{zoom}}・{{topic}}）・active・archived・campaign_id（作るときのシナリオ）。2026-11-05 から：audience（public＝ページに置く・既定／member＝マイページでログインした会員が予約）・entitlements（member のとき予約できる権利のキーの配列。例 shiarabo_basic）・questions（予約のときに聞く質問の配列 [{key,label,kind:text|textarea,required,hint}]・12 問まで。答えは本文で {{answers}}）・after_actions（予約のあとに書く先。shr_next_mtg＝しあらぼ管理のその生徒の次の面談）・description（説明・予約画面の左に出る）・color（#rrggbb）・allowed_members（個別に許可するユーザーの顧客番号の配列）。2026-11-05 便②から：week_hours（曜日ごとの受付時間 {1:[[600,720]]}・分・日本時間。weekdays と times より優先）・date_overrides（特定日 {2026-11-20:[]＝休業日／[[600,660]]＝その日だけ}）・durations（予約する人が選べる所要時間の配列・先頭が既定）・slot_step（開始時刻の間隔・分）・buffer_before／buffer_after（前後のバッファ・分）・max_per_day（1 日の上限件数）・max_total（先着の数＝このメニューで受ける予約の合計・取り消しは数えない・届いたら空きを出さない・空で上限なし）・max_per_person（1 人あたりの予約上限・既定 1）・cancel_hours（予約者が自分で変更・キャンセルできるのは開始の何時間前まで）。2026-11-06 便④から：staff_id（担当者。空き時間はその人のカレンダーの予定とその人の予約を避け、予約はその人の Google カレンダーに入る。担当者とカレンダーのつなぎは管理画面「セミナーと予約 → 担当者」）・gcal_write（予約を担当者の Google カレンダーに入れるか・既定 true）・gcal_invite（予約した人を予定のゲストにして招待を送るか・既定 true）・reminders（通知の並び [{key, when: booked|before|after|canceled, minutes（before／after の分）, template_id, on}]。入っていると confirm_*・remind_* より優先。テンプレートは管理画面の「リマインド」で作る）。id を渡すと直す。ページに埋め込む印は <div data-lab-part=\"booking:slug\"></div>（public のときだけ）。",
+    description: "予約の種類を作る・直す。承認が要る道具。作るときは title と slug が要る。ほかに minutes（長さ・既定 30）・weekdays（0＝日〜6＝土の配列・既定 月〜金）・times（例 10:00-12:00,20:00-22:00・日本時間）・days_ahead（何日先まで・既定 14）・min_notice_hours（何時間前まで・既定 12）・zoom_url・thanks_page_slug（予約のあとに移るページ）・avoid_calendar（Google カレンダーの予定を避けるか・既定 true）・remind_minutes（前日の知らせを何分前に・既定 1440・空で送らない）・confirm_subject・confirm_body・remind_subject・remind_body（{{name}}・{{title}}・{{date}}・{{minutes}}・{{zoom}}・{{topic}}）・active・archived・campaign_id（作るときのシナリオ）。2026-11-05 から：audience（public＝ページに置く・既定／member＝マイページでログインした会員が予約）・entitlements（member のとき予約できる権利のキーの配列。例 shiarabo_basic）・questions（予約のときに聞く質問の配列 [{key,label,kind:text|textarea,required,hint}]・12 問まで。答えは本文で {{answers}}）・after_actions（予約のあとに書く先。shr_next_mtg＝しあらぼ管理のその生徒の次の面談・ic_person＝コンサルマネージャーの一覧に足す（状態 ZOOM予定・同じメールがいれば足さない）。新しく作る一般公開のメニューは省くと ic_person が入る）・description（説明・予約画面の左に出る）・color（#rrggbb）・allowed_members（個別に許可するユーザーの顧客番号の配列）。2026-11-05 便②から：week_hours（曜日ごとの受付時間 {1:[[600,720]]}・分・日本時間。weekdays と times より優先）・date_overrides（特定日 {2026-11-20:[]＝休業日／[[600,660]]＝その日だけ}）・durations（予約する人が選べる所要時間の配列・先頭が既定）・slot_step（開始時刻の間隔・分）・buffer_before／buffer_after（前後のバッファ・分）・max_per_day（1 日の上限件数）・max_total（先着の数＝このメニューで受ける予約の合計・取り消しは数えない・届いたら空きを出さない・空で上限なし）・max_per_person（1 人あたりの予約上限・既定 1）・cancel_hours（予約者が自分で変更・キャンセルできるのは開始の何時間前まで）。2026-11-06 便④から：staff_id（担当者。空き時間はその人のカレンダーの予定とその人の予約を避け、予約はその人の Google カレンダーに入る。担当者とカレンダーのつなぎは管理画面「セミナーと予約 → 担当者」）・gcal_write（予約を担当者の Google カレンダーに入れるか・既定 true）・gcal_invite（予約した人を予定のゲストにして招待を送るか・既定 true）・reminders（通知の並び [{key, when: booked|before|after|canceled, minutes（before／after の分）, template_id, on}]。入っていると confirm_*・remind_* より優先。テンプレートは管理画面の「リマインド」で作る）。id を渡すと直す。ページに埋め込む印は <div data-lab-part=\"booking:slug\"></div>（public のときだけ）。",
     inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, slug: { type: "string" }, minutes: { type: "integer" }, weekdays: { type: "array", items: { type: "integer" } }, times: { type: "string" }, days_ahead: { type: "integer" }, min_notice_hours: { type: "integer" }, zoom_url: { type: "string" }, thanks_page_slug: { type: "string" }, avoid_calendar: { type: "boolean" }, remind_minutes: { type: ["integer", "null"] }, confirm_subject: { type: "string" }, confirm_body: { type: "string" }, remind_subject: { type: "string" }, remind_body: { type: "string" }, active: { type: "boolean" }, archived: { type: "boolean" }, campaign_id: { type: "string" }, audience: { type: "string", enum: ["public", "member"] }, entitlements: { type: "array", items: { type: "string" } }, description: { type: "string" }, color: { type: "string" }, allowed_members: { type: "array", items: { type: "string" } }, questions: { type: "array", items: { type: "object" } }, after_actions: { type: "array", items: { type: "string" } }, week_hours: { type: "object" }, date_overrides: { type: "object" }, durations: { type: "array", items: { type: "integer" } }, slot_step: { type: ["integer", "null"] }, buffer_before: { type: "integer" }, buffer_after: { type: "integer" }, max_per_day: { type: ["integer", "null"] }, max_total: { type: ["integer", "null"] }, max_per_person: { type: "integer" }, cancel_hours: { type: ["integer", "null"] }, reminders: { type: ["array", "null"], items: { type: "object" } }, gcal_write: { type: "boolean" }, gcal_invite: { type: "boolean" }, staff_id: { type: ["string", "null"] } } },
   },
   {
