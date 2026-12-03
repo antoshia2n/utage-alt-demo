@@ -104,7 +104,7 @@ import { makeNames } from "./names.js";
 import { makeChatAi, AI_MODEL } from "./chatai.js";
 import { makeShield, botSiteKey, botCheckOn, isPrivatePath, stripDetail, IP_LIMITS, EMAIL_LIMITS } from "./shield.js";
 
-const VERSION = "0.93.0-bchousei";
+const VERSION = "0.94.0-bchouseiai";
 const SOURCES = ["x", "note", "youtube", "direct", "other"];
 const MEMBER_EVENT_TYPES = ["lesson_viewed", "announcement_opened"];
 const ROOM_TYPES = ["correction_submitted", "correction_returned", "room_chat", "room_read"];
@@ -321,6 +321,8 @@ const media = makeMedia({ db, logInbound });
 const results = makeResults({ db, logInbound });
 const RESULTS_CRON = "*/5 * * * *"; // wrangler.jsonc の triggers.crons と同じ文字
 const contracts = makeContracts({ db, logInbound });
+// AI の道具から：候補は並び（options）でも 1 行 1 候補の文（options_text）でも受ける
+const chouseiArgs = (a) => { const b = { ...a }; if (Array.isArray(a.options)) b.options_text = a.options.map(String).join("\n"); delete b.options; return b; };
 const chousei = makeChousei({ db, logInbound, pagesOrigin: (env) => env.PAGES_ORIGIN || "https://lp.shia2n.jp", labOrigin: (env) => env.PUBLIC_ORIGIN || "https://lab.shia2n.jp" });
 // 契約の便 2（ShiaSign）：署名ページ（src/contractsign.js）。メールは契約の知らせとして送る（一斉配信ではない）
 async function contractMail(env, { to, subject, text }) {
@@ -2900,6 +2902,42 @@ const TOOLS = [
     description: "契約 1 件（id）をしまう（archived=true）・戻す（false）。契約と書類は消さない（電子帳簿保存法の保存期間のため・消す道具は無い）。承認が要る道具：呼ぶと承認待ちになり approval_url が返る。",
     inputSchema: { type: "object", properties: { id: { type: "string" }, archived: { type: "boolean" } }, required: ["id", "archived"] },
   },
+  // 調整くん（2026-12-03 Naoki OK 16:26）：AI から作る・見る・決める。決定は相手の見る画面が変わるので承認。URL を相手へ送るのは Naoki
+  {
+    name: "list_chousei",
+    screen: "chousei",
+    say: "調整くんの一覧を見る",
+    description: "調整くん（調整さん風の日程調整）の一覧。status（open 受付中／closed 締め切り後／decided 決定済み／archived しまったもの。省くとしまったもの以外）。返すもの：調整ごとの id・題名・候補の数 options・回答の数 answers・締め切り・状態・決まった日 decided_label・回答用の住所 url。状態ごとの数 counts。",
+    inputSchema: { type: "object", properties: { status: { type: "string" } } },
+  },
+  {
+    name: "get_chousei",
+    screen: "chousei",
+    say: "調整くんの回答を見る",
+    description: "調整 1 件（id）の中身。候補 options（id・label）・回答 answers（名前・コメント・marks＝候補の id ごとに o ○／t △／x ×・hidden は非表示にした回答）・候補ごとの数 counts（o・t・x。非表示は数えない）・○ がいちばん多い候補 best・決まった日 decided・回答用の住所 url・主催者用の住所 admin_url・決まったときの案内文 notice。",
+    inputSchema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "create_chousei",
+    screen: "chousei",
+    say: "調整くんで日程調整を作る",
+    description: "日程調整を 1 件作り、回答用の住所 url（公式サイトの /c/…・ログインなしで答えられる）と主催者用の住所 admin_url を返す。相手へは何も送らない（URL を送るのは Naoki）。title（必須・120 字まで）・options（候補の並び。1 つ 1 文字列で「12/10(水) 19:00〜20:00」の形にすると、決まったときにカレンダーへ入る。30 個まで・5〜7 個が目安）か options_text（1 行 1 候補）・memo（答える人に見える説明）・deadline（回答の締め切り。日本時間の YYYY-MM-DDTHH:MM）・minutes（終わりの時刻が無い候補をカレンダーに入れるときの長さ・既定 60）・note（決まったときの案内に添える文。場所や Zoom の URL）。",
+    inputSchema: { type: "object", properties: { title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" } }, required: ["title"] },
+  },
+  {
+    name: "save_chousei",
+    screen: "chousei",
+    say: "調整くんの設定を編集する",
+    description: "調整 1 件（id）の設定を編集する。渡した欄だけ変わる：title・options か options_text（同じ文の候補は回答の ○△× をそのまま残す。決めた候補は消せない）・memo・deadline（空文字で締め切りなし）・minutes・note。",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" } }, required: ["id"] },
+  },
+  {
+    name: "decide_chousei",
+    screen: "chousei",
+    say: "調整くんの日程を決める・取り消す",
+    description: "調整 1 件（id）の日程を option_id（get_chousei の options の id）に決める。決めると回答用の住所が決定の表示（カレンダーに追加つき）に変わり、回答の受付を止める。option_id を空にすると取り消して受付に戻す。note を渡すと案内に添える文も変える。相手へ何かを送ることはしない（案内文は get_chousei の notice）。承認が要る道具：呼ぶと承認待ちになり approval_url が返る。",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, option_id: { type: "string" }, note: { type: "string" } }, required: ["id"] },
+  },
   {
     name: "add_contract_doc_link",
     screen: "contracts",
@@ -3721,6 +3759,11 @@ async function runTool(env, name, args, ctx) {
   if (name === "save_contract") return await contracts.update(env, args, "mcp");
   if (name === "set_contract_status") return await contracts.setStatus(env, args, "mcp");
   if (name === "archive_contract") return await contracts.archive(env, args, "mcp");
+  if (name === "list_chousei") return await chousei.list(env, { status: args.status || "" });
+  if (name === "get_chousei") return await chousei.get(env, args.id);
+  if (name === "create_chousei") return await chousei.create(env, chouseiArgs(args), "mcp");
+  if (name === "save_chousei") return await chousei.save(env, chouseiArgs(args), "mcp");
+  if (name === "decide_chousei") return await chousei.decide(env, { id: args.id, option_id: args.option_id || null, ...("note" in args ? { note: args.note } : {}) }, "mcp");
   if (name === "add_contract_doc_link") return await contracts.addDocLink(env, args, "mcp");
   if (name === "verify_contract_file") return await contracts.verify(env, args.id);
   if (name === "list_media") return await media.list(env, args);
