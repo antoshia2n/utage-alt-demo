@@ -37,6 +37,15 @@ export const COVERAGE = {
   "GET /api/admin/utage-copy/search": H("UTAGE の写しの画面（AI は shia2n-mcp の utage_archive__search）"),
   "GET /api/admin/utage-copy/item": H("UTAGE の写しの画面（AI は shia2n-mcp の utage_archive__get）"),
 
+  // 調整くん（2026-12-03 作る前の 1 枚で「AI の道具は作らない」と決めた。要るときは list_chousei・decide_chousei などを足す）
+  "GET /api/admin/chousei": H("調整くんの一覧（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "POST /api/admin/chousei": H("調整くんを作る（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "GET /api/admin/chousei/one": H("調整くんの詳細（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "POST /api/admin/chousei/save": H("調整くんの編集（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "POST /api/admin/chousei/decide": H("調整くんの決定（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "POST /api/admin/chousei/archive": H("調整くんをしまう（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  "POST /api/admin/chousei/answer-hide": H("いたずらの回答を隠す（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+
   // ---- AI の道具が受け持つ ----
   "ANY /api/admin/stats": ["stats"],
   "GET /api/admin/recordings": ["list_recordings"],
