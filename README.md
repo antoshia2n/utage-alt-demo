@@ -226,3 +226,12 @@ DocuSign を解約しても、契約の作成 → 署名 → 保管 → 検索�
 - 一覧が届いたらすぐ描き、会員サイト・出し先の決まり・今週の確認はあとから埋める
 - 詳細：上にボタン 3 つ（リンクをコピー・見る画面・文字起こしをコピー）、タブ 4 つ（概要・文字起こし・公開と共有・編集）
 - 文字起こし：`GET /api/admin/recordings/transcript`（正本は zoom-to-youtube 第57版の `transcript`）。MCP：`recording_transcript`（自動）
+
+## 調整くん（2026-12-03・版 0.93.0-bchousei）
+
+- 調整さん風の日程調整。作る・見る・決めるはシアニン用の画面の左のメニュー「顧客 › 調整くん」（public/js/chousei.js）。主催者用の住所は /admin#chousei/<番号>（ログインした人だけ）
+- 答えるのは公式サイトの 1 枚 lp.shia2n.jp/c/<token>（token は 32 桁・ログインなし・検索に載せない）。読む・答える／直すは /api/p/chousei/<token>（同じ接続元は公開の口と同じ回数の上限）、決まった日の .ics は /c/<token>/ics
+- 同じ端末で直す鍵は端末だけが持ち、表には SHA-256 の形だけを置く。いたずらの回答は消さずに非表示（元に戻せる）。回答は 1 つの調整に 200 件まで
+- 決めると同じ住所が決定の表示（Google カレンダー・iPhone／Outlook に追加）になる。案内文は管理の画面でコピー
+- 記録：答え・直し・決定は inbound_log の channel=chousei。中身は src/chousei.js、表は supabase/b_chousei.sql（b_chousei・b_chousei_answers）
+- AI の道具は作っていない（2026-12-03 の作る前の 1 枚。src/coverage.js に理由）

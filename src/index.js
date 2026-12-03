@@ -93,6 +93,8 @@ import { makeMarks } from "./marks.js";
 import { makeMedia } from "./media.js";
 import { makeResults, MAX_UPLOAD as RESULTS_MAX } from "./results.js";
 import { makeContracts } from "./contracts.js";
+// 調整くん（2026-12-03）：調整さん風の日程調整。作る・決めるは /admin、答えるは公式サイトの /c/<token>
+import { makeChousei, chouseiPageHtml } from "./chousei.js";
 import { makeContractSign } from "./contractsign.js";
 import { makeContractLife } from "./contractlife.js";
 import { clientIp } from "./shield.js";
@@ -102,7 +104,7 @@ import { makeNames } from "./names.js";
 import { makeChatAi, AI_MODEL } from "./chatai.js";
 import { makeShield, botSiteKey, botCheckOn, isPrivatePath, stripDetail, IP_LIMITS, EMAIL_LIMITS } from "./shield.js";
 
-const VERSION = "0.92.0-bsite7";
+const VERSION = "0.93.0-bchousei";
 const SOURCES = ["x", "note", "youtube", "direct", "other"];
 const MEMBER_EVENT_TYPES = ["lesson_viewed", "announcement_opened"];
 const ROOM_TYPES = ["correction_submitted", "correction_returned", "room_chat", "room_read"];
@@ -319,6 +321,7 @@ const media = makeMedia({ db, logInbound });
 const results = makeResults({ db, logInbound });
 const RESULTS_CRON = "*/5 * * * *"; // wrangler.jsonc の triggers.crons と同じ文字
 const contracts = makeContracts({ db, logInbound });
+const chousei = makeChousei({ db, logInbound, pagesOrigin: (env) => env.PAGES_ORIGIN || "https://lp.shia2n.jp", labOrigin: (env) => env.PUBLIC_ORIGIN || "https://lab.shia2n.jp" });
 // 契約の便 2（ShiaSign）：署名ページ（src/contractsign.js）。メールは契約の知らせとして送る（一斉配信ではない）
 async function contractMail(env, { to, subject, text }) {
   try {
@@ -706,6 +709,28 @@ async function handlePagesHost(request, env, url) {
   if (path === "/api/p/kotoba/me" && method === "GET") {
     const c = await dfPerson(request, env);
     return json({ ok: true, member: !!c }, 200, { "cache-control": "no-store" });
+  }
+  // 調整くん（2026-12-03）：答える 1 枚（ログインなし）。読む・答える／直す・決まった日のカレンダー（.ics）
+  const chm = path.match(/^[/]c[/]([0-9a-f]{32})(?:[/](ics))?[/]?$/);
+  if (chm && (method === "GET" || method === "HEAD")) {
+    const noidx = { "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" };
+    if (chm[2] === "ics") {
+      const t = await chousei.ics(env, chm[1]);
+      if (!t) return html(PAGE_404, 404, noidx);
+      return new Response(t, { headers: { "content-type": "text/calendar; charset=utf-8", "content-disposition": "attachment; filename=\"schedule.ics\"", ...noidx } });
+    }
+    const meta = await chousei.pageMeta(env, chm[1]);
+    if (!meta) return html(PAGE_404, 404, noidx);
+    const name = ((await web.getLook(env).catch(() => ({ look: {} }))).look || {}).name || "シアニン";
+    return html(chouseiPageHtml({ siteName: name, title: meta.title, token: chm[1] }), 200, noidx);
+  }
+  const chp = path.match(/^[/]api[/]p[/]chousei[/]([0-9a-f]{32})$/);
+  if (chp && method === "GET") { const r = await chousei.publicView(env, chp[1]); return json(r, r.ok ? 200 : 404, { "cache-control": "no-store" }); }
+  if (chp && method === "POST") {
+    const stop = await guardPublic(request, env, "chousei", { ip: "public" });
+    if (stop) return stop;
+    const r = await chousei.answer(env, chp[1], await request.json().catch(() => ({})));
+    return json(r, r.ok ? 200 : r.error === "not_found" ? 404 : r.error === "bad_key" ? 403 : r.error === "closed" || r.error === "full" ? 409 : 400);
   }
   // 公式サイトの作り直し 便 2：ホームの中身（スライダー・本棚・サイドバー）
   if (path === "/api/p/home" && method === "GET") return json(await siteHome.publicHome(env), 200, { "cache-control": "public, max-age=60" });
@@ -1772,6 +1797,14 @@ async function handleApi(request, env, url) {
       return new Response(r.body, { headers: { "content-type": "application/zip", "cache-control": "private, no-store", "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(r.name)}` } });
     }
     if (path === "/api/admin/contracts/sign-request" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await contractSign.request(env, b, a.email); return json(r, r.ok ? 200 : 400); }
+    // 調整くん（2026-12-03）：一覧・詳細・作る・編集・決める／取り消す・しまう・回答を隠す
+    if (path === "/api/admin/chousei" && method === "GET") return json(await chousei.list(env, { status: url.searchParams.get("status") || "" }));
+    if (path === "/api/admin/chousei" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await chousei.create(env, b, a.email); return json(r, r.ok ? 200 : 400); }
+    if (path === "/api/admin/chousei/one" && method === "GET") { const r = await chousei.get(env, url.searchParams.get("id")); return json(r, r.ok ? 200 : 404); }
+    if (path === "/api/admin/chousei/save" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await chousei.save(env, b, a.email); return json(r, r.ok ? 200 : r.error === "not_found" ? 404 : 400); }
+    if (path === "/api/admin/chousei/decide" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await chousei.decide(env, b, a.email); return json(r, r.ok ? 200 : r.error === "not_found" ? 404 : 400); }
+    if (path === "/api/admin/chousei/archive" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await chousei.archive(env, b, a.email); return json(r, r.ok ? 200 : 404); }
+    if (path === "/api/admin/chousei/answer-hide" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await chousei.hideAnswer(env, b, a.email); return json(r, r.ok ? 200 : 404); }
     if (path === "/api/admin/contracts/sign-cancel" && method === "POST") { const b = await request.json().catch(() => ({})); const r = await contractSign.cancel(env, b, a.email); return json(r, r.ok ? 200 : 400); }
     if (path === "/api/admin/contracts/verify" && method === "GET") { const r = await contracts.verify(env, url.searchParams.get("id")); return json(r, r.ok ? 200 : 400); }
     // スキルの棚の便 1（2026-11-16 Naoki OK 00:36）：スキル・レシピ・仮説。正本は GitHub の shia2n-skills、読む・書くのは shia2n-mcp の SkillsReader（鍵はあちらだけ）
