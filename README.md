@@ -234,4 +234,4 @@ DocuSign を解約しても、契約の作成 → 署名 → 保管 → 検索�
 - 同じ端末で直す鍵は端末だけが持ち、表には SHA-256 の形だけを置く。いたずらの回答は消さずに非表示（元に戻せる）。回答は 1 つの調整に 200 件まで
 - 決めると同じ住所が決定の表示（Google カレンダー・iPhone／Outlook に追加）になる。案内文は管理の画面でコピー
 - 記録：答え・直し・決定は inbound_log の channel=chousei。中身は src/chousei.js、表は supabase/b_chousei.sql（b_chousei・b_chousei_answers）
-- AI の道具は作っていない（2026-12-03 の作る前の 1 枚。src/coverage.js に理由）
+- AI の道具（0.94.0-bchouseiai・2026-12-03 Naoki OK 16:26）：list_chousei・get_chousei・create_chousei・save_chousei（自動）、decide_chousei（承認）。相手へ URL を送るのは Naoki。しまう・回答を隠すは画面だけ

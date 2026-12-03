@@ -37,14 +37,14 @@ export const COVERAGE = {
   "GET /api/admin/utage-copy/search": H("UTAGE の写しの画面（AI は shia2n-mcp の utage_archive__search）"),
   "GET /api/admin/utage-copy/item": H("UTAGE の写しの画面（AI は shia2n-mcp の utage_archive__get）"),
 
-  // 調整くん（2026-12-03 作る前の 1 枚で「AI の道具は作らない」と決めた。要るときは list_chousei・decide_chousei などを足す）
-  "GET /api/admin/chousei": H("調整くんの一覧（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "POST /api/admin/chousei": H("調整くんを作る（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "GET /api/admin/chousei/one": H("調整くんの詳細（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "POST /api/admin/chousei/save": H("調整くんの編集（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "POST /api/admin/chousei/decide": H("調整くんの決定（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "POST /api/admin/chousei/archive": H("調整くんをしまう（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
-  "POST /api/admin/chousei/answer-hide": H("いたずらの回答を隠す（2026-12-03 の作る前の 1 枚で AI の道具は作らないと決めた）"),
+  // 調整くん（2026-12-03 Naoki OK 16:26）：しまう・回答を隠すは人の手で（片付けの操作で、AI に頼む場面が無い）
+  "GET /api/admin/chousei": ["list_chousei"],
+  "POST /api/admin/chousei": ["create_chousei"],
+  "GET /api/admin/chousei/one": ["get_chousei"],
+  "POST /api/admin/chousei/save": ["save_chousei"],
+  "POST /api/admin/chousei/decide": ["decide_chousei"],
+  "POST /api/admin/chousei/archive": H("調整くんをしまう（片付けの操作。読むのは list_chousei の status=archived）"),
+  "POST /api/admin/chousei/answer-hide": H("いたずらの回答を隠す（Naoki が回答を見て決める。読むのは get_chousei）"),
 
   // ---- AI の道具が受け持つ ----
   "ANY /api/admin/stats": ["stats"],

@@ -63,3 +63,29 @@ test("lp の /api/p/chousei/<token>：読む・答える・決定のあとは .i
   r = await call(`https://lp.shia2n.jp/api/p/chousei/${TK}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "遅れた人", marks: { o1: "o", o2: "o" } }) });
   assert.equal(r.status, 409);
 });
+
+// 2026-12-03 Naoki OK 16:26：AI から作る・見る・決める（決定は承認）
+async function tool(name, args) {
+  const r = await worker.fetch(new Request("https://lab.shia2n.jp/mcp", {
+    method: "POST", headers: { authorization: "Bearer test-secret", "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+  }), env, { waitUntil() {} });
+  const j = await r.json();
+  assert.ok(j.result, JSON.stringify(j));
+  return JSON.parse(j.result.content[0].text);
+}
+test("AI の道具：候補の並びで作る → 回答用の住所が返る・一覧と中身が読める・編集できる・決定は承認待ちになる", async () => {
+  const c = await tool("create_chousei", { title: "AI が作った調整", options: ["12/20(土) 10:00〜11:00", "12/21(日) 10:00〜11:00"], deadline: "2099-12-19T23:59", note: "Zoom" });
+  assert.equal(c.ok, true, JSON.stringify(c));
+  assert.match(c.url, /^https:[/][/]lp[.]shia2n[.]jp[/]c[/][0-9a-f]{32}$/);
+  const l = await tool("list_chousei", {});
+  assert.ok(l.items.some((x) => x.id === c.id && x.options === 2));
+  const s = await tool("save_chousei", { id: c.id, options: ["12/20(土) 10:00〜11:00", "12/22(月) 19:00"] });
+  assert.equal(s.ok, true);
+  const g = await tool("get_chousei", { id: c.id });
+  assert.deepEqual(g.options.map((o) => o.label), ["12/20(土) 10:00〜11:00", "12/22(月) 19:00"]);
+  assert.equal(g.note, "Zoom");
+  const d = await tool("decide_chousei", { id: c.id, option_id: g.options[0].id });
+  assert.ok(d.approval_url || d.status === "pending" || d.pending, "承認待ちになる：" + JSON.stringify(d));
+  assert.equal((await tool("get_chousei", { id: c.id })).decided, null, "承認されるまでは決まらない");
+});

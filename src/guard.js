@@ -45,6 +45,8 @@ export const DEFAULT_MODES = {
   get_web: "auto", set_web_look: "approve", save_web_part: "approve", get_site_home: "auto", save_site_home: "approve", get_blog: "auto", list_blog_sources: "auto", copy_to_blog: "auto", save_blog_post: "approve", // 便 S1・S2：公開サイトの見た目と部品（読者の画面が変わるものは承認）
   // 契約の便 1（ShiaSign）：台帳を読む・入れる・直す・状態・確かめは自動（人へは届かない）。しまうのは承認
   list_contracts: "auto", get_contract: "auto", create_contract: "auto", save_contract: "auto", set_contract_status: "auto", add_contract_doc_link: "auto", verify_contract_file: "auto", archive_contract: "approve",
+  // 調整くん（2026-12-03）：作る・編集は相手へ何も届かないので自動。決定は相手の見る画面が変わるので承認
+  list_chousei: "auto", get_chousei: "auto", create_chousei: "auto", save_chousei: "auto", decide_chousei: "approve",
   // 契約の便 2：署名の依頼は承認（外の人にメールが届く）。取り消しは自動
   request_contract_signature: "approve", cancel_contract_signature: "auto",
   // 契約の便 3：履歴を読む・更新・解約は自動（台帳の中だけで、人へは届かない）
