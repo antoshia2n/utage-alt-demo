@@ -63,6 +63,20 @@ export function toClaudeContent(content) {
   }).filter(Boolean).sort((a, b) => (a.type === "image" ? 0 : 1) - (b.type === "image" ? 0 : 1)); // 画像を先に
 }
 
+// 2026-12-04：AI の返事から最初の JSON の塊だけを取り出す。以前は最初の { から最後の } までを取っていたため、
+// JSON のあとに説明や 2 つ目の {} が続くと読めず「AI が読めなかった」になっていた（b_inbound_log の results_ai に 5 件）
+export function firstJson(raw) {
+  const t = String(raw || "").replace(/```json|```/g, "");
+  const start = t.indexOf("{"); if (start < 0) return null;
+  let depth = 0, inStr = false, esc = false;
+  for (let i = start; i < t.length; i++) {
+    const c = t[i];
+    if (inStr) { if (esc) esc = false; else if (c === "\\") esc = true; else if (c === '"') inStr = false; continue; }
+    if (c === '"') inStr = true; else if (c === "{") depth++; else if (c === "}") { depth--; if (depth === 0) { try { return JSON.parse(t.slice(start, i + 1)); } catch { return null; } } }
+  }
+  return null;
+}
+
 export function makeResults(h) {
   const { db, logInbound } = h;
   const doFetch = h.fetch || ((...a) => fetch(...a));
@@ -122,6 +136,10 @@ export function makeResults(h) {
     if (!env.ANTHROPIC_API_KEY && (!env.AI || typeof env.AI.run !== "function")) return { ai: "failed", ai_note: "AI につながっていない" };
     const sys = [
       "あなたは実績の棚の仕分け係。渡されたスクショか投稿の文から、成果を読み取って JSON 1 つだけを返す。説明や前置きは書かない。",
+      // 2026-12-04（Naoki OK 21:29）：受け箱の約 60 枚が「実績ではなさそう」で、題もファイル名のまま残った。
+      // 同じ画像・同じモデルでも shots__look（シアニンのスクショだと前置きし、生徒の声を実績と明記）は正しく見分けたので、前置きと声の扱いを寄せる
+      "この棚は、シアニン（X 運用と言語化のコンサルタント・発信者）が自分の実績と、生徒・お客さんの実績を貯める棚。スクショはシアニンが撮ったもの。",
+      "生徒やお客さんから届いた DM・LINE・チャット・メールの成果報告・感想・お礼・近況は、数字が無くても実績（is_result は true）。感想や声だけなら、フォルダに「生徒の声」があればそこへ入れる。",
       "成果は画像や文に書いてある数字をそのまま写す。足し算・かけ算・合計・換算はしない（書いていない数字を作らない）。",
       // 2026-12-01（Naoki OK 19:44）：「成果の報告」だけだと、分析画面・売上の一覧・バズったポスト・感謝の DM まで「実績ではなさそう」になった。
       // shia2n-mcp の shots__look（同じ画像を正しく見分けた）の決め方に寄せて、実績に当たるものと当たらないものを並べる
@@ -131,6 +149,7 @@ export function makeResults(h) {
       "形：{\"is_result\":true か false,\"whose\":\"me か person\",\"folder\":\"下のフォルダの名前のどれかを一字も変えずにそのまま写す。合うものが無ければ空\",\"title\":\"成果を 1 行（書いてある数字をそのまま。例：3 か月で X フォロワー 1,000 人）\",\"who_name\":\"誰の実績か（名前か @ID。分からなければ空）\",\"achieved_on\":\"YYYY-MM-DD（読めなければ空）\",\"labels\":[\"短いラベル 1〜4 個\"],\"quote\":\"本人の言葉があれば 1〜2 文（無ければ空）\",\"confident\":true か false,\"note\":\"迷った理由を 1 文（無ければ空）\"}",
       `me（自分の実績＝シアニン本人。X の @${SELF_X.join("・@")} やシアニンの売上）のフォルダ：${f.me.join("／") || "（なし）"}`,
       `person（生徒・お客さんの実績）のフォルダ：${f.person.join("／") || "（なし）"}`,
+      "is_result が false のときも、title には何のスクショかを 30 字までで書く（ファイル名をそのまま返さない）。who_name と quote も読めたら書く。",
       "confident は「成果の数字が読めて、合うフォルダがある」なら true。誰の実績か・いつかが分からなくても true でよい（空のまま返す）。数字がかすれて読み違えそうなとき、どのフォルダにも合わないときだけ false。",
     ].join("\n");
     const content = [{ type: "text", text: [text ? `投稿の文：\n${clean(text, 3000)}` : "", row.link_url ? `住所：${row.link_url}` : "", row.r2_key && row.title ? `ファイル名（または前の題）：${clean(row.title, 200)}` : "", "この実績を仕分けて。"].filter(Boolean).join("\n\n") }];
@@ -138,8 +157,7 @@ export function makeResults(h) {
     let out;
     try {
       const raw = await askModel(env, sys, content);
-      const m = raw.match(/\{[\s\S]*\}/);
-      out = m ? JSON.parse(m[0]) : null;
+      out = firstJson(raw);
     } catch (e) {
       await logInbound(env, "results_ai", { id: row.id }, { error: String((e && e.message) || e).slice(0, 300) }, 500).catch(() => {});
       return { ai: "failed", ai_note: "AI が読めなかった" };
