@@ -376,5 +376,30 @@ export function makeResults(h) {
     return await upload(env, { name: nm, size: String(buf.byteLength), body: buf, whose, folder, source: "mcp", key }, actor);
   }
 
-  return { list, get, upload, addLink, addImage, save, resort, resortInbox, file, folderEdit, readFolders, driveStatus, drainDrive, find, one };
+  // ---------- 2026-12-04（スライド制作 便②・Naoki OK 18:34）：AI（MCP）から棚の行を直す ----------
+  // 受け箱に、本人の X の数字が「生徒の実績」で入ったまま残り、仕分け直し（resort）では誰の実績かが変わらず片づかなかった。
+  // 直せるのは 誰（whose）・フォルダ（folder）・しまう／戻す（archived）だけ。成果の文や「確かめ済み」の印には触らない（確かめるのは Naoki の画面）。
+  // フォルダは今あるフォルダの名前だけ（無い名前は bad_folder と、選べる名前を返す）。空にすると受け箱へ戻る。
+  // 「消す」はしまう（archived）にする：一覧から消えるが、画面の「しまったもの」から戻せる。
+  async function fix(env, { id, whose, folder, archived } = {}, actor) {
+    if (!UUID_RE.test(String(id || ""))) return { ok: false, error: "bad_id" };
+    const row = await get(env, id);
+    if (!row) return { ok: false, error: "not_found" };
+    const b = { id: row.id };
+    if (whose !== undefined) { if (!WHOSE.includes(whose)) return { ok: false, error: "bad_whose" }; b.whose = whose; }
+    const target = b.whose || row.whose;
+    if (folder !== undefined) {
+      const f = await readFolders(env);
+      const name = String(folder || "").trim();
+      if (name && !f[target].includes(name)) return { ok: false, error: "bad_folder", folders: f[target] };
+      b.folder = name;
+    } else if (b.whose && b.whose !== row.whose && row.folder) {
+      b.folder = ""; // 誰を変えると、前のフォルダはもう合わないので受け箱へ
+    }
+    if (archived !== undefined) b.archived = !!archived;
+    if (Object.keys(b).length === 1) return { ok: false, error: "nothing" };
+    return await save(env, b, actor);
+  }
+
+  return { list, get, upload, addLink, addImage, save, resort, resortInbox, file, folderEdit, readFolders, driveStatus, drainDrive, find, one, fix };
 }
