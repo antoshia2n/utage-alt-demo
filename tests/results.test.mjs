@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fakeStore } from "./fake-store.mjs";
-import { makeResults, matchFolder, okDropboxUrl, toClaudeContent, CLAUDE_MODEL } from "../src/results.js";
+import { makeResults, matchFolder, okDropboxUrl, toClaudeContent, CLAUDE_MODEL, firstJson } from "../src/results.js";
 
 function setup(answer) {
   const s = fakeStore();
@@ -279,4 +279,23 @@ test("fix：誰とフォルダを直す・無いフォルダは断る・誰だ�
   // 何も無い・形の悪い id
   assert.equal((await res.fix(env, { id }, "ai")).error, "nothing");
   assert.equal((await res.fix(env, { id: "x" }, "ai")).error, "bad_id");
+});
+
+// 2026-12-04：AI の返事のあとに説明や 2 つ目の {} が続いても、最初の JSON だけ読む。前置きと声の扱いを AI に渡す
+test("firstJson：最初の JSON の塊だけを読む・文字列の中の } は数えない", () => {
+  assert.deepEqual(firstJson('はい。{"a":1,"b":"x}y"}\n補足 {"c":2}'), { a: 1, b: "x}y" });
+  assert.deepEqual(firstJson('```json\n{"t":"a\\"b"}\n```'), { t: 'a"b' });
+  assert.equal(firstJson("JSON なし"), null);
+});
+test("仕分けの指示：シアニンの棚だと前置きし、生徒の声は数字が無くても実績・題はファイル名のままにしない", async () => {
+  const { res, env, sent } = setupClaude(JSON.stringify({ is_result: true, whose: "person", folder: "X のフォロワー", title: "声", confident: true }));
+  await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  assert.match(sent[0].body.system, /シアニン（X 運用と言語化のコンサルタント・発信者）/);
+  assert.match(sent[0].body.system, /数字が無くても実績/);
+  assert.match(sent[0].body.system, /ファイル名をそのまま返さない/);
+});
+test("AI の返事のあとに説明が続いても読める", async () => {
+  const { res, env } = setupClaude('{"is_result":true,"whose":"me","folder":"売上・成約","title":"売上 3 万円","confident":true}\n\n補足：{念のため}');
+  const r = await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  assert.equal(r.item.folder, "売上・成約"); assert.equal(r.item.title, "売上 3 万円");
 });
