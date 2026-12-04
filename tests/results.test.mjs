@@ -255,3 +255,28 @@ test("仕分けの指示：実績に当たるもの・whose の決め方を AI �
   assert.equal(x.tried, 1, "正しい id だけ");
   assert.equal(s.t.b_results[0].folder, "売上・成約", "受け箱でなくても仕分け直した");
 });
+
+// 2026-12-04：AI（MCP）から棚の行を直す（誰・フォルダ・しまう）
+test("fix：誰とフォルダを直す・無いフォルダは断る・誰だけ変えると受け箱・しまう・成果と確かめ済みは触らない", async () => {
+  const { res, env, s } = setup(JSON.stringify({ whose: "person", folder: "X のフォロワー", title: "インプ 154 万", confident: true }));
+  const r = await res.upload(env, { name: "a.png", size: "7", type: "image/png", body: png() }, "a");
+  const id = r.item.id;
+  assert.equal(r.item.whose, "person"); assert.equal(r.item.folder, "X のフォロワー");
+  // 誰だけ変える → 前のフォルダは合わないので受け箱
+  const a = await res.fix(env, { id, whose: "me" }, "ai");
+  assert.equal(a.ok, true); assert.equal(a.item.whose, "me"); assert.equal(a.item.folder, "");
+  // 無いフォルダ
+  const b = await res.fix(env, { id, folder: "存在しない" }, "ai");
+  assert.equal(b.error, "bad_folder"); assert.ok(Array.isArray(b.folders) && b.folders.includes("X のポスト・数字"));
+  // 本人のフォルダへ
+  const c = await res.fix(env, { id, folder: "X のポスト・数字" }, "ai");
+  assert.equal(c.ok, true); assert.equal(c.item.folder, "X のポスト・数字");
+  assert.equal(c.item.title, "インプ 154 万", "成果の文は変えない");
+  assert.equal(c.item.checked, false, "確かめ済みの印は付けない");
+  // しまう
+  const d = await res.fix(env, { id, archived: true }, "ai");
+  assert.equal(d.ok, true); assert.equal(s.t.b_results[0].archived, true);
+  // 何も無い・形の悪い id
+  assert.equal((await res.fix(env, { id }, "ai")).error, "nothing");
+  assert.equal((await res.fix(env, { id: "x" }, "ai")).error, "bad_id");
+});
