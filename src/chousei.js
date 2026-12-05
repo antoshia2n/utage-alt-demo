@@ -3,7 +3,9 @@
 //  ・答えるのは公式サイトの上の 1 枚 lp.shia2n.jp/c/<token>（token は推測できない 32 桁）。守りは公開の口と同じ回数の上限（src/shield.js）
 //  ・調整さんの不便を直す 6 つ：広告なし・主催者の画面はどの端末でも /admin で開ける・受付の締め切り・候補の数の目安（画面側）・
 //    決定の表示（同じ住所が決定の表示になる・カレンダーに追加）と案内文・同じ端末なら自分の回答を編集できる（○ の多い順・いちばん多い日に印）
-//  ・作らないもの：通知メール・Google カレンダーとの自動連携・会員とのつなぎ込み・パスワード・AI の道具
+//  ・作らないもの：Google カレンダーとの自動連携・会員とのつなぎ込み・パスワード
+//  ・回答のメール通知（2026-12-05 Naoki OK）：新しい回答・編集のたびに主催者へ 1 通（調整ごとに notify で入切）。
+//    届く先は notify_to → 作った人のメール → メールの返信先（事業の受信箱）の順。送れなくても回答は保存される
 //  ・表は b_chousei・b_chousei_answers（supabase/b_chousei.sql）。答え・直し・決定は inbound_log の channel=chousei に 1 件ずつ残す
 export const MAX_OPTIONS = 30;
 export const MAX_ANSWERS = 200;
@@ -14,6 +16,7 @@ const A = "b_chousei_answers";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const TOKEN_RE = /^[0-9a-f]{32}$/;
 const KEY_RE = /^[0-9a-f]{32}$/;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 const WEEK = ["日", "月", "火", "水", "木", "金", "土"];
 
 const clean = (s, n) => String(s ?? "").replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "").trim().slice(0, n);
@@ -152,7 +155,7 @@ export function noticeText({ title, label, note, url }) {
   return [`【${title}】日程が決まりました`, `日時：${label}`, note || "", "ご回答ありがとうございました。", url ? `詳しくはこちら：${url}` : ""].filter(Boolean).join("\n");
 }
 
-export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.shia2n.jp", labOrigin = () => "https://lab.shia2n.jp" }) {
+export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.shia2n.jp", labOrigin = () => "https://lab.shia2n.jp", mail = null, fallbackTo = async () => "" }) {
   const trim = (s) => String(s || "").replace(/[/]+$/, "");
   const answerUrl = (env, token) => `${trim(pagesOrigin(env))}/c/${token}`;
   const adminUrl = (env, id) => `${trim(labOrigin(env))}/admin#chousei/${id}`;
@@ -190,6 +193,12 @@ export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.sh
       row.minutes = m;
     }
     if ("note" in b) row.note = clean(b.note, 500);
+    if ("notify" in b) row.notify = b.notify !== false && b.notify !== "false";
+    if ("notify_to" in b) {
+      const t = String(b.notify_to ?? "").trim().toLowerCase();
+      if (t && !EMAIL_RE.test(t)) return { ok: false, error: "bad_notify_to" };
+      row.notify_to = t;
+    }
     return { ok: true, row };
   }
 
@@ -212,6 +221,7 @@ export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.sh
         id: r.id, status: st, status_label: STATUS_LABEL[st], archived: !!r.archived, minutes: r.minutes, note: r.note || "",
         options_text: r.options.map((o) => o.label).join("\n"), url, admin_url: adminUrl(env, r.id), created_at: r.created_at, updated_at: r.updated_at,
         decided_at: r.decided_at || null, notice: dec ? noticeText({ title: r.title, label: dec.label, note: r.note, url }) : "",
+        notify: r.notify !== false, notify_to: r.notify_to || "",
       });
     }
     return out;
@@ -238,13 +248,15 @@ export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.sh
   async function get(env, id) {
     const r = await one(env, id);
     if (!r) return { ok: false, error: "not_found" };
-    return { ...view(env, r, await answersOf(env, r.id), { admin: true }) };
+    const out = view(env, r, await answersOf(env, r.id), { admin: true });
+    out.notify_to_effective = await recipient(env, r);
+    return out;
   }
   async function create(env, b, actor) {
     const s = shape(b || {});
     if (!s.ok) return s;
     const id = crypto.randomUUID(), now = new Date().toISOString();
-    const row = { id, token: randomHex(16), memo: "", deadline: null, minutes: 60, note: "", ...s.row, created_at: now, updated_at: now, created_by: String(actor || "").slice(0, 200) };
+    const row = { id, token: randomHex(16), memo: "", deadline: null, minutes: 60, note: "", notify: true, notify_to: "", ...s.row, created_at: now, updated_at: now, created_by: String(actor || "").slice(0, 200) };
     await db(env, "POST", T, [row], "return=minimal");
     await log(env, { kind: "create", chousei_id: id, title: row.title, options: row.options.length, by: actor || null });
     return { ok: true, id, url: answerUrl(env, row.token), admin_url: adminUrl(env, id) };
@@ -320,14 +332,53 @@ export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.sh
       if (a.edit_hash !== await sha256Hex(b.edit_key)) return { ok: false, error: "bad_key" };
       await db(env, "PATCH", `${A}?id=eq.${a.id}`, { name, comment, marks, updated_at: now }, "return=minimal");
       await log(env, { kind: "edit", chousei_id: r.id, name });
-      return { ok: true, answer_id: a.id };
+      return { ok: true, answer_id: a.id, notify: "edit" };
     }
     const have = await db(env, "GET", `${A}?select=id&chousei_id=eq.${r.id}`) || [];
     if (have.length >= MAX_ANSWERS) { await log(env, { kind: "full", chousei_id: r.id }, { ok: false }, 409); return { ok: false, error: "full" }; }
     const key = randomHex(16), id = crypto.randomUUID();
     await db(env, "POST", A, [{ id, chousei_id: r.id, name, comment, marks, edit_hash: await sha256Hex(key), hidden: false, created_at: now, updated_at: now }], "return=minimal");
     await log(env, { kind: "answer", chousei_id: r.id, name });
-    return { ok: true, answer_id: id, edit_key: key };
+    return { ok: true, answer_id: id, edit_key: key, notify: "answer" };
+  }
+
+  // ---------- 回答のメール通知（2026-12-05） ----------
+  async function recipient(env, r) {
+    if (r.notify_to && EMAIL_RE.test(r.notify_to)) return r.notify_to;
+    if (EMAIL_RE.test(String(r.created_by || ""))) return String(r.created_by).toLowerCase();
+    const f = String(await fallbackTo(env).catch(() => "") || "").trim().toLowerCase();
+    return EMAIL_RE.test(f) ? f : "";
+  }
+  // 答えた・直した直後に呼ぶ（呼ぶ側は ctx.waitUntil で返事のあとに回す）。送れなくても回答はもう保存されている
+  async function notifyAnswer(env, token, answerId, kind = "answer") {
+    try {
+      const r = await byToken(env, token);
+      if (!r || r.notify === false || !mail) return { ok: true, skipped: !r ? "not_found" : r.notify === false ? "off" : "no_mail" };
+      const to = await recipient(env, r);
+      if (!to) { await log(env, { kind: "notify_mail", chousei_id: r.id, sent: false, error: "no_recipient" }, { ok: false }, 500); return { ok: false, error: "no_recipient" }; }
+      const answers = (await answersOf(env, r.id)).filter((a) => !a.hidden);
+      const a = answers.find((x) => x.id === answerId);
+      if (!a) return { ok: true, skipped: "no_answer" };
+      const m = mailOf(env, r, a, answers, kind);
+      const res = await mail(env, { to, subject: m.subject, text: m.text });
+      await log(env, { kind: "notify_mail", chousei_id: r.id, name: a.name, to, sent: !!(res && res.ok), error: res && !res.ok ? res.error : null }, res && res.ok ? { ok: true } : { ok: false }, res && res.ok ? 200 : 500);
+      return res && res.ok ? { ok: true, to } : { ok: false, error: (res && res.error) || "send_failed" };
+    } catch (e) {
+      await log(env, { kind: "notify_mail", sent: false, error: String(e && e.message || e).slice(0, 200) }, { ok: false }, 500).catch(() => {});
+      return { ok: false, error: "send_failed" };
+    }
+  }
+  function mailOf(env, r, a, answers, kind) {
+    const { counts, best } = tally(r.options, answers);
+    const lines = r.options.map((o) => `${o.label}：${MARK_LABEL[a.marks[o.id]] || "－"}`);
+    const top = best.length ? best.map((id) => { const o = r.options.find((x) => x.id === id); const c = counts[id]; return `${o.label}（○ ${c.o}・△ ${c.t}・× ${c.x}）`; }).join("\n") : "まだ ○ の付いた日はありません";
+    const did = kind === "edit" ? "回答を編集しました" : "回答しました";
+    return {
+      subject: `【調整くん】${a.name} さんが${did}｜${r.title}`,
+      text: [`「${r.title}」に ${a.name} さんが${did}。`, "", `▼ ${a.name} さんの回答`, ...lines, a.comment ? `コメント：${a.comment}` : "",
+        "", `▼ いまの集まり具合（回答 ${answers.length} 人）`, "○ がいちばん多い日：", top, r.deadline ? `回答の締め切り：${jstLabel(r.deadline)}` : "",
+        "", "▼ 回答を見る・決める（主催者用・ログインが要ります）", adminUrl(env, r.id), "", "このメールは、調整くんの「回答をメールで知らせる」がオンの調整で届きます。"].filter((x, i, arr) => x !== "" || (arr[i - 1] !== "" && i > 0)).join("\n"),
+    };
   }
   async function ics(env, token) {
     const r = await byToken(env, token);
@@ -341,7 +392,7 @@ export function makeChousei({ db, logInbound, pagesOrigin = () => "https://lp.sh
     return r ? { title: r.title } : null;
   }
 
-  return { list, get, create, save, decide, archive, hideAnswer, publicView, answer, ics, pageMeta };
+  return { list, get, create, save, decide, archive, hideAnswer, publicView, answer, ics, pageMeta, notifyAnswer, mailOf };
 }
 
 // ---------- 公式サイトの 1 枚の HTML（中身は画面の中で /api/p/chousei/<token> を読んで描く） ----------

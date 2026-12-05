@@ -11,7 +11,7 @@ const MKN = { o: "参加できる", t: "未定", x: "参加できない" };
 const ERR = {
   need_title: "題名を入れてください", need_options: "候補日を 1 つ以上入れてください", too_many_options: "候補日は 30 個までです",
   bad_deadline: "締め切りの日時を選び直してください", bad_minutes: "所要時間は 5〜1440 分の数で入れてください",
-  decided_option_removed: "決定した候補日は消せません。先に決定を取り消してください", bad_option: "候補日を選び直してください", not_found: "見つかりませんでした",
+  decided_option_removed: "決定した候補日は消せません。先に決定を取り消してください", bad_notify_to: "通知の届く先のメールアドレスを確かめてください", bad_option: "候補日を選び直してください", not_found: "見つかりませんでした",
 };
 const WEEK = ["日", "月", "火", "水", "木", "金", "土"];
 const day = (s) => { if (!s) return ""; const d = new Date(s); return isNaN(d) ? "" : `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`; };
@@ -123,6 +123,8 @@ export function mountChousei(host, { getToken }) {
       <div><label for="c-deadline">回答の締め切り（任意・日本時間）</label><input type="datetime-local" id="c-deadline" value="${toLocal(x.deadline)}"></div>
       <div><label for="c-min">所要時間（分）</label><input id="c-min" inputmode="numeric" value="${x.minutes ?? 60}"><small class="flab" style="margin-top:3px">終了時刻の無い候補を、カレンダーに入れるときの長さ</small></div>
       <div class="wide"><label for="c-note">決定の案内に添える文（任意・場所や Zoom の URL など）</label><textarea id="c-note" rows="2" maxlength="500">${v("note")}</textarea></div>
+      <div class="wide"><label class="chk" for="c-notify" style="display:flex;align-items:center;gap:8px;font-size:14px;color:inherit;min-height:32px"><input type="checkbox" id="c-notify" style="width:auto;min-width:18px;min-height:18px" ${x.notify === false ? "" : "checked"}> 回答が来たらメールで知らせる</label></div>
+      <div class="wide"><label for="c-notify-to">通知の届く先（任意）</label><input id="c-notify-to" type="email" inputmode="email" autocomplete="email" value="${v("notify_to")}" placeholder="${esc(x.notify_to_effective ? "空なら：" + x.notify_to_effective : "空なら：作った人のメール")}"></div>
     </div>`;
   }
   function wireFields() {
@@ -138,8 +140,8 @@ export function mountChousei(host, { getToken }) {
       upd(); say(`「${line}」を候補に追加しました`); $("#h-date").focus();
     });
   }
-  const readFields = () => ({ title: $("#c-title").value, memo: $("#c-memo").value, options_text: $("#c-opts").value, deadline: $("#c-deadline").value, minutes: $("#c-min").value, note: $("#c-note").value });
-  const FIELD_OF = { need_title: "#c-title", need_options: "#c-opts", too_many_options: "#c-opts", decided_option_removed: "#c-opts", bad_deadline: "#c-deadline", bad_minutes: "#c-min" };
+  const readFields = () => ({ title: $("#c-title").value, memo: $("#c-memo").value, options_text: $("#c-opts").value, deadline: $("#c-deadline").value, minutes: $("#c-min").value, note: $("#c-note").value, notify: $("#c-notify").checked, notify_to: $("#c-notify-to").value });
+  const FIELD_OF = { need_title: "#c-title", need_options: "#c-opts", too_many_options: "#c-opts", decided_option_removed: "#c-opts", bad_deadline: "#c-deadline", bad_minutes: "#c-min", bad_notify_to: "#c-notify-to" };
   const focusErr = (r) => { const f = FIELD_OF[r.error]; if (f && $(f)) $(f).focus(); };
 
   function openNew() {
@@ -203,6 +205,7 @@ export function mountChousei(host, { getToken }) {
       <div class="card"><div class="urls">
         <div class="url"><b>回答用の URL</b><code>${esc(x.url)}</code><button class="btn sm pri" type="button" id="cp-url">コピー</button><a class="btn sm" href="${esc(x.url)}" target="_blank" rel="noopener">別タブで開く ↗</a></div>
         <div class="url"><b>主催者用の URL</b><code>${esc(x.admin_url)}</code><button class="btn sm" type="button" id="cp-admin">コピー</button></div>
+        <p style="margin:0">${x.notify ? `回答が来たら <b>${esc(x.notify_to_effective || "（届く先がありません）")}</b> にメールが届きます。` : "回答のメール通知はオフです（設定を編集で切り替え）。"}</p>
         <p style="margin:0">回答用の URL を LINE やメールで送ってください。主催者用の URL はこの画面で、マーケくんにログインした人だけが開けます。スマホでも同じ画面です。</p>
       </div></div>
       ${x.decided ? `<h3>決定</h3><div class="card"><p style="color:inherit;font-size:16px;font-weight:800;margin:0 0 6px">✓ ${esc(x.decided.label)}</p>
