@@ -104,7 +104,7 @@ import { makeNames } from "./names.js";
 import { makeChatAi, AI_MODEL } from "./chatai.js";
 import { makeShield, botSiteKey, botCheckOn, isPrivatePath, stripDetail, IP_LIMITS, EMAIL_LIMITS } from "./shield.js";
 
-const VERSION = "0.94.0-bchouseiai";
+const VERSION = "0.95.0-bchouseimail";
 const SOURCES = ["x", "note", "youtube", "direct", "other"];
 const MEMBER_EVENT_TYPES = ["lesson_viewed", "announcement_opened"];
 const ROOM_TYPES = ["correction_submitted", "correction_returned", "room_chat", "room_read"];
@@ -189,7 +189,7 @@ async function route(request, env, ctx, url, path) {
   // ログインのメールのフック（Supabase が 5 秒だけ待つ）。記録を返事のあとに回すため ctx を渡す
   if (path === "/api/auth/send-email" && request.method === "POST") return await deliver.handleAuthEmail(request, env, ctx);
   // 便 12a：公開のページの住所（lp.shia2n.jp）では、ページと /api/p/ の下だけを返す（シアニン用の画面や API はこの住所では開かない）
-  if (isPagesHost(env, url)) return await handlePagesHost(request, env, url);
+  if (isPagesHost(env, url)) return await handlePagesHost(request, env, url, ctx);
   if (path === "/mcp" || path.startsWith("/mcp/")) return await handleMcp(request, env, url, ctx);
   // 便B（2026-11-06）：会員サイトの中で録画を流す（合言葉つきの住所。合言葉は下の /api/me/rec/ が渡す）
   if (path === "/learn/rec/video") return await handleRecPlay(request, env, url);
@@ -323,7 +323,18 @@ const RESULTS_CRON = "*/5 * * * *"; // wrangler.jsonc の triggers.crons と同�
 const contracts = makeContracts({ db, logInbound });
 // AI の道具から：候補は並び（options）でも 1 行 1 候補の文（options_text）でも受ける
 const chouseiArgs = (a) => { const b = { ...a }; if (Array.isArray(a.options)) b.options_text = a.options.map(String).join("\n"); delete b.options; return b; };
-const chousei = makeChousei({ db, logInbound, pagesOrigin: (env) => env.PAGES_ORIGIN || "https://lp.shia2n.jp", labOrigin: (env) => env.PUBLIC_ORIGIN || "https://lab.shia2n.jp" });
+// 調整くんの回答のメール通知（2026-12-05）：主催者への知らせ。届く先が決まっていない調整は、メールの返信先（事業の受信箱）へ
+async function chouseiMail(env, { to, subject, text }) {
+  try {
+    const cfg = await mailcfg.get(env);
+    if (!env.EMAIL || !cfg.from) return { ok: false, error: "mail_not_configured" };
+    if (!mailcfg.openFor(cfg, "chousei_notice") && !(await bin3.mailAllowed(env, to, "chousei_notice"))) return { ok: false, error: "not_test_recipient" };
+    const r = await env.EMAIL.send({ to, from: mailcfg.fromField(cfg), subject, text: mailText(text), html: mailHtml(String(text), { brand: "調整くん" }), ...(cfg.reply_to ? { replyTo: cfg.reply_to } : {}) });
+    return { ok: true, message_id: r && r.messageId || null };
+  } catch (e) { return { ok: false, error: String(e && e.message || e).slice(0, 200) }; }
+}
+const chousei = makeChousei({ db, logInbound, pagesOrigin: (env) => env.PAGES_ORIGIN || "https://lp.shia2n.jp", labOrigin: (env) => env.PUBLIC_ORIGIN || "https://lab.shia2n.jp",
+  mail: chouseiMail, fallbackTo: async (env) => (await mailcfg.get(env)).reply_to || "" });
 // 契約の便 2（ShiaSign）：署名ページ（src/contractsign.js）。メールは契約の知らせとして送る（一斉配信ではない）
 async function contractMail(env, { to, subject, text }) {
   try {
@@ -596,7 +607,7 @@ async function dfPerson(request, env) {
   const [c] = cid ? await db(env, "GET", `customers?select=id&id=eq.${cid}`) : [];
   return c ? { id: c.id } : null;
 }
-async function handlePagesHost(request, env, url) {
+async function handlePagesHost(request, env, url, ctx) {
   const path = url.pathname, method = request.method;
   const html = (body, status = 200, extra = {}) => new Response(body, { status, headers: { "content-type": "text/html; charset=utf-8", "x-content-type-options": "nosniff", "referrer-policy": "strict-origin-when-cross-origin", ...extra } });
   if (path === "/_lab/embed.js" && method === "GET") {
@@ -732,6 +743,9 @@ async function handlePagesHost(request, env, url) {
     const stop = await guardPublic(request, env, "chousei", { ip: "public" });
     if (stop) return stop;
     const r = await chousei.answer(env, chp[1], await request.json().catch(() => ({})));
+    // 回答のメール通知は返事のあとに回す（送れなくても回答は保存済み）
+    if (r.ok && r.notify) { const p = chousei.notifyAnswer(env, chp[1], r.answer_id, r.notify); if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p; }
+    if (r.ok) delete r.notify;
     return json(r, r.ok ? 200 : r.error === "not_found" ? 404 : r.error === "bad_key" ? 403 : r.error === "closed" || r.error === "full" ? 409 : 400);
   }
   // 公式サイトの作り直し 便 2：ホームの中身（スライダー・本棚・サイドバー）
@@ -2921,15 +2935,15 @@ const TOOLS = [
     name: "create_chousei",
     screen: "chousei",
     say: "調整くんで日程調整を作る",
-    description: "日程調整を 1 件作り、回答用の住所 url（公式サイトの /c/…・ログインなしで答えられる）と主催者用の住所 admin_url を返す。相手へは何も送らない（URL を送るのは Naoki）。title（必須・120 字まで）・options（候補の並び。1 つ 1 文字列で「12/10(水) 19:00〜20:00」の形にすると、決まったときにカレンダーへ入る。30 個まで・5〜7 個が目安）か options_text（1 行 1 候補）・memo（答える人に見える説明）・deadline（回答の締め切り。日本時間の YYYY-MM-DDTHH:MM）・minutes（終わりの時刻が無い候補をカレンダーに入れるときの長さ・既定 60）・note（決まったときの案内に添える文。場所や Zoom の URL）。",
-    inputSchema: { type: "object", properties: { title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" } }, required: ["title"] },
+    description: "日程調整を 1 件作り、回答用の住所 url（公式サイトの /c/…・ログインなしで答えられる）と主催者用の住所 admin_url を返す。相手へは何も送らない（URL を送るのは Naoki）。title（必須・120 字まで）・options（候補の並び。1 つ 1 文字列で「12/10(水) 19:00〜20:00」の形にすると、決まったときにカレンダーへ入る。30 個まで・5〜7 個が目安）か options_text（1 行 1 候補）・memo（答える人に見える説明）・deadline（回答の締め切り。日本時間の YYYY-MM-DDTHH:MM）・minutes（終わりの時刻が無い候補をカレンダーに入れるときの長さ・既定 60）・note（決まったときの案内に添える文。場所や Zoom の URL）・notify（回答が来たら主催者へメールで知らせる・既定 true）・notify_to（その届く先。空なら作った人、AI から作ったときはメールの返信先）。",
+    inputSchema: { type: "object", properties: { title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" }, notify: { type: "boolean" }, notify_to: { type: "string" } }, required: ["title"] },
   },
   {
     name: "save_chousei",
     screen: "chousei",
     say: "調整くんの設定を編集する",
-    description: "調整 1 件（id）の設定を編集する。渡した欄だけ変わる：title・options か options_text（同じ文の候補は回答の ○△× をそのまま残す。決めた候補は消せない）・memo・deadline（空文字で締め切りなし）・minutes・note。",
-    inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" } }, required: ["id"] },
+    description: "調整 1 件（id）の設定を編集する。渡した欄だけ変わる：title・options か options_text（同じ文の候補は回答の ○△× をそのまま残す。決めた候補は消せない）・memo・deadline（空文字で締め切りなし）・minutes・note・notify（回答のメール通知の入切）・notify_to（届く先・空文字で既定に戻す）。",
+    inputSchema: { type: "object", properties: { id: { type: "string" }, title: { type: "string" }, options: { type: "array", items: { type: "string" } }, options_text: { type: "string" }, memo: { type: "string" }, deadline: { type: "string" }, minutes: { type: "integer" }, note: { type: "string" }, notify: { type: "boolean" }, notify_to: { type: "string" } }, required: ["id"] },
   },
   {
     name: "decide_chousei",

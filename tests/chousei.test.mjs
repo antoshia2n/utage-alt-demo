@@ -195,3 +195,63 @@ test("管理の画面の器：左のメニュー（顧客の中）・画面・VI
   const g = readFileSync(new URL("../public/js/guide.js", import.meta.url), "utf8");
   assert.match(g, /\n\s+chousei: "/);
 });
+
+// 2026-12-05 Naoki OK：回答が来たら主催者へメール
+function setupMail({ fail = false, fallback = "inbox@example.com" } = {}) {
+  const s = fakeStore();
+  const logs = [], sent = [];
+  const c = makeChousei({ db: s.db, logInbound: async (env, ch, req) => { logs.push([ch, req]); },
+    mail: async (env, m) => { sent.push(m); return fail ? { ok: false, error: "boom" } : { ok: true }; }, fallbackTo: async () => fallback });
+  return { s, c, env: {}, logs, sent };
+}
+test("回答のメール通知：新しい回答と編集で 1 通ずつ・中身（○△×・○ の多い日・主催者用の住所）・記録", async () => {
+  const { s, c, env, logs, sent } = setupMail();
+  const { id } = await c.create(env, { title: "相談会", options_text: "12/17(木) 20:00\n12/18(金) 13:00" }, "naoki@example.com");
+  const tk = tokenOf(s, id);
+  const v = await c.publicView(env, tk);
+  const r = await c.answer(env, tk, { name: "たみ", comment: "昼なら", marks: { [v.options[0].id]: "x", [v.options[1].id]: "o" } });
+  assert.equal(r.notify, "answer");
+  assert.deepEqual(await c.notifyAnswer(env, tk, r.answer_id, r.notify), { ok: true, to: "naoki@example.com" });
+  assert.equal(sent.length, 1);
+  assert.equal(sent[0].to, "naoki@example.com");
+  assert.equal(sent[0].subject, "【調整くん】たみ さんが回答しました｜相談会");
+  assert.match(sent[0].text, /12\/17\(木\) 20:00：×/);
+  assert.match(sent[0].text, /12\/18\(金\) 13:00：○/);
+  assert.match(sent[0].text, /コメント：昼なら/);
+  assert.match(sent[0].text, /12\/18\(金\) 13:00（○ 1・△ 0・× 0）/);
+  assert.match(sent[0].text, new RegExp(`/admin#chousei/${id}`));
+  const e = await c.answer(env, tk, { name: "たみ", marks: { [v.options[0].id]: "o", [v.options[1].id]: "o" }, answer_id: r.answer_id, edit_key: r.edit_key });
+  assert.equal(e.notify, "edit");
+  await c.notifyAnswer(env, tk, e.answer_id, e.notify);
+  assert.match(sent[1].subject, /回答を編集しました/);
+  assert.equal(logs.filter((l) => l[1].kind === "notify_mail" && l[1].sent).length, 2);
+});
+test("回答のメール通知：届く先の順（notify_to → 作った人 → 返信先）・オフなら送らない・形の違うアドレスは断る", async () => {
+  const { s, c, env, sent } = setupMail();
+  const a = await c.create(env, { title: "AI が作った", options_text: "A" }, "mcp");
+  const g = await c.get(env, a.id);
+  assert.equal(g.notify, true); assert.equal(g.notify_to_effective, "inbox@example.com");
+  assert.equal((await c.save(env, { id: a.id, notify_to: "あ" }, "n")).error, "bad_notify_to");
+  await c.save(env, { id: a.id, notify_to: "Staff@Example.com" }, "n");
+  assert.equal((await c.get(env, a.id)).notify_to_effective, "staff@example.com");
+  const tk = tokenOf(s, a.id);
+  const v = await c.publicView(env, tk);
+  const r = await c.answer(env, tk, { name: "x", marks: all(v.options, "o") });
+  await c.notifyAnswer(env, tk, r.answer_id);
+  assert.equal(sent.at(-1).to, "staff@example.com");
+  await c.save(env, { id: a.id, notify: false }, "n");
+  const n = sent.length;
+  assert.equal((await c.notifyAnswer(env, tk, r.answer_id)).skipped, "off");
+  assert.equal(sent.length, n);
+});
+test("回答のメール通知：送れなくても回答は残り、記録に失敗が残る", async () => {
+  const { s, c, env, logs } = setupMail({ fail: true });
+  const { id } = await c.create(env, { title: "t", options_text: "A" }, "naoki@example.com");
+  const tk = tokenOf(s, id);
+  const v = await c.publicView(env, tk);
+  const r = await c.answer(env, tk, { name: "x", marks: all(v.options, "o") });
+  assert.equal((await c.notifyAnswer(env, tk, r.answer_id)).ok, false);
+  assert.equal((await c.publicView(env, tk)).answers.length, 1);
+  const l = logs.find((x) => x[1].kind === "notify_mail");
+  assert.equal(l[1].sent, false); assert.equal(l[1].error, "boom");
+});

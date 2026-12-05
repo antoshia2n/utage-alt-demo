@@ -235,3 +235,4 @@ DocuSign を解約しても、契約の作成 → 署名 → 保管 → 検索�
 - 決めると同じ住所が決定の表示（Google カレンダー・iPhone／Outlook に追加）になる。案内文は管理の画面でコピー
 - 記録：答え・直し・決定は inbound_log の channel=chousei。中身は src/chousei.js、表は supabase/b_chousei.sql（b_chousei・b_chousei_answers）
 - AI の道具（0.94.0-bchouseiai・2026-12-03 Naoki OK 16:26）：list_chousei・get_chousei・create_chousei・save_chousei（自動）、decide_chousei（承認）。相手へ URL を送るのは Naoki。しまう・回答を隠すは画面だけ
+- 回答のメール通知（0.95.0-bchouseimail・2026-12-05 Naoki OK）：新しい回答・編集のたびに主催者へ 1 通。調整ごとに notify（入切）と notify_to（届く先）。届く先は notify_to → 作った人のメール → メールの返信先。送るのは返事のあと（ctx.waitUntil）、記録は inbound_log の channel=chousei の kind=notify_mail。SQL は supabase/b_chousei_notify.sql
